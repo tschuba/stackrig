@@ -161,6 +161,7 @@ Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a war
                        checked; the deploy and the health check still cover the whole stack (compose restarts only what changed).
     --deploy           Also deploy after writing the files (pull, Ansible, health check). Without it (and without -i) only the files
                        change and the output says `NOT deployed; run: strig deploy <stack>`. With -i the deploy is asked instead.
+    -y, --yes          With --deploy on a terminal: do not ask before deploying (without a terminal it never asks).
     --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`, `... pin image digests` for --pin)
                        on the current branch. Aborts a stack whose compose/.env files have uncommitted changes (exit 1).
     --branch           Commit each stack on its own branch `strig/update-<stack>-<YYYYMMDD>`, started from the repo's default branch (must be
@@ -168,9 +169,9 @@ Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a war
     --single-branch[=<name>]  With --all: one shared branch (`strig/update-<YYYYMMDD>`), one commit per stack. Implies --commit.
     --push             Push the branch (needs --branch/--single-branch). With --deploy only after a healthy deploy; failed stacks stay local.
     --pr               Open a PR against the default branch via `gh pr create` (implies --push).
-    --outdated         Only list services with an update (with --check or a plain update, not --pin). `latest` and major-only
+    --outdated         Only list services with an update. Implies --check unless -i/--deploy/--commit/... is given (not with --pin). `latest` and major-only
                        services are counted in the summary line, not listed.
-    --deployed         With --check --outdated: compare `latest` with the digest pulled on the host (ssh, docker image inspect);
+    --deployed         Implies --check --outdated: compare `latest` with the digest pulled on the host (ssh, docker image inspect);
                        a different digest counts as an update.
     --major            Also take major jumps. Default: stay in the same major (for 0.x the first non-zero part counts: 0.21.x stays 0.21.x);
                        a higher one is only shown as `(major available: ...)`.
@@ -178,7 +179,7 @@ Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a war
                        plain version tags; else repo:latest@sha256:...). Edits compose.yml only, you commit.
     <stack>|--all      Bump fixed tags to the newest one in compose.yml; with --deploy also `docker pull` all images on the host, `strig deploy`
                        (Ansible), then wait up to 120 s for health: Docker healthcheck, else running without restarts.
-                       Exit 1 on failure; no automatic rollback (git revert + `strig deploy`). No backup yet.
+                       Exit 1 on failure; with --check exit 3 means updates are available (0 = none); no automatic rollback (git revert + `strig deploy`). No backup yet.
                        Images with `${VAR}` are listed as `skipped (variable)` and never changed or pulled; a downgrade (typed tag older than current) is not reported.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",

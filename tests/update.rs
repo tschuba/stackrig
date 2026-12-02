@@ -29,11 +29,26 @@ impl Drop for Env { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root);
 fn err(o: &Output) -> String { String::from_utf8_lossy(&o.stderr).into_owned() }
 
 #[test]
+fn check_without_major_available_only_notes_exclusion() {
+    let e = Env::new("nomajor");
+    let crane = e.root.join("bin/crane");
+    fs::write(&crane, "#!/bin/sh\ncase \"$1\" in\n ls) printf '1.0.0\\n1.1.0\\n';;\n digest) echo sha256:abc;;\nesac\n").unwrap();
+    let s = String::from_utf8_lossy(&e.run(&["--check", "a"], "").stdout).into_owned();
+    assert!(s.contains("note: major versions are excluded (use --major)\n"), "{s}");
+    assert!(!s.contains("major update available"), "{s}");
+}
+
+#[test]
 fn check_stays_in_major_and_hints_the_jump() {
     let e = Env::new("check");
     let o = e.run(&["--check", "a"], "");
     let s = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(s.contains("1.0.0 -> 1.1.0 (major available: 2.0.0, use --major)"), "{s}");
+    assert_eq!(o.status.code(), Some(3), "updates available");
+    assert!(s.contains("summary: 2 updates in 1 stacks"), "{s}");
+    assert!(s.contains("note: major versions are excluded (use --major); major update available for 2 image(s)"), "{s}");
+    let m = String::from_utf8_lossy(&e.run(&["--check", "--major", "a"], "").stdout).into_owned();
+    assert!(!m.contains("major versions are excluded"), "{m}");
     assert!(e.compose().contains("o/x:1.0.0"));
 }
 
@@ -307,4 +322,15 @@ fn single_branch_with_failed_stack_is_not_pushed() {
     assert_eq!(o.status.code(), Some(1));
     assert!(!git(&e, &["ls-remote", "--heads", "origin"]).contains("strig/update-"), "not pushed");
     assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+}
+
+#[test]
+fn outdated_and_deployed_imply_check_and_never_write() {
+    let e = Env::new("impl");
+    let before = e.compose();
+    for f in ["--outdated", "--deployed"] { e.run(&[f, "a"], ""); assert_eq!(e.compose(), before, "{f}"); }
+    let o = e.run(&["--pin", "--outdated", "a"], "");
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("try: strig update --check --outdated"), "{}", err(&o));
+    assert_eq!(e.run(&["--deployed", "--deploy", "a"], "").status.code(), Some(2));
 }
