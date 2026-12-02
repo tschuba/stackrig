@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/tschuba/stackrig/compare/v1.1.0...v1.2.0) (2026-12-02)
+
+
+### Features
+
+* **deploy:** add --remove-orphans flag ([048dee7](https://github.com/tschuba/stackrig/commit/048dee7b3005f59a6a39cebabf04ccaa461ed547))
+* **update:** refine update modes and help output ([728f850](https://github.com/tschuba/stackrig/commit/728f85092c88765c43bfd15d273e1c20c1646d34))
+
 ## [1.1.0](https://github.com/tschuba/stackrig/compare/v1.0.0...v1.1.0) (2026-11-27)
 
 
