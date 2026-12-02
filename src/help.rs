@@ -207,11 +207,12 @@ Runs `ansible-vault view|edit` on stacks/<stack>/.env in the homelab repo (or ST
 Appends a service to stacks/<stack>/compose.yml (with --domain: Traefik labels, `proxy` network, domain in meta.yml).
 Magic variables (SERVICE_PASSWORD_* ...) in the new service are added to the encrypted .env; existing values are never overwritten.
 Asks before `strig deploy <stack>` (--yes: deploy without asking).",
-        "deploy" => "strig deploy <stack> | --host <host> [--pull] [ansible-playbook flags]
+        "deploy" => "strig deploy <stack> | --host <host> [--pull] [--remove-orphans] [ansible-playbook flags]
 
 Runs `ansible-playbook site.yml --limit <host> [-e only=<stack>]` in the homelab repo (or STRIG_HOME).
 The host comes from host_vars. Extra flags go to Ansible, e.g. `strig deploy beszel --check --diff`.
---pull    Always pull images (`-e pull_always=true`), so a newer `latest` is fetched. Pinned digests stay: use `strig update`.",
+--pull    Always pull images (`-e pull_always=true`), so a newer `latest` is fetched. Pinned digests stay: use `strig update`.
+--remove-orphans  Remove containers no longer in the compose file (`-e remove_orphans=true`); the playbook must honor it.",
         _ => return None,
     })
 }
