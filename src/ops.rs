@@ -53,7 +53,7 @@ pub(crate) fn load(root: &std::path::Path) -> Result<(Vec<Stack>, BTreeMap<Strin
 }
 
 /// (project, running containers, all containers) per compose project on a host.
-fn running(ssh: &str) -> Result<BTreeMap<String, (usize, usize)>, String> {
+pub(crate) fn running(ssh: &str) -> Result<BTreeMap<String, (usize, usize)>, String> {
     let o = run_on(ssh, r#"docker ps -a --format '{{.Label "com.docker.compose.project"}} {{.State}}'"#)?;
     let mut m: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for l in o.lines() {
@@ -85,20 +85,16 @@ fn filtered(names: &[String], hosts: &[String]) -> Result<(Vec<Stack>, BTreeMap<
     Ok((stacks, ssh))
 }
 
-pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>, json: bool) -> Result<(), String> {
-    const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
-    let shown = show.is_some();
-    let cols: Vec<&str> = show.as_ref().map_or(COLS.to_vec(), |c| c.iter().map(String::as_str).collect());
-    if let Some(c) = cols.iter().find(|c| !COLS.contains(c)) { return Err(format!("unknown column `{c}` (one of: {})", COLS.join(", "))); }
-    let (stacks, ssh) = filtered(names, hosts)?;
+/// Live state per host: (project -> running, all). Errors per host are returned, not printed.
+pub(crate) type Live = BTreeMap<String, BTreeMap<String, (usize, usize)>>;
+
+/// Rows of `ls` for `cols` (every cell filled; sorted by columns only when `shown`). Without `live` host entry the state is `?`.
+pub(crate) fn ls_rows(stacks: &[Stack], live: &Live, cols: &[&str], shown: bool) -> Vec<Vec<String>> {
     // `name:tag` -> (name, tag); the first `:` after the last `/` splits (an earlier one is a registry port, a later one is inside `${VAR:-x}`)
     let split = |i: &str| { let base = i.rfind('/').map_or(0, |c| c + 1); i[base..].find(':').map_or((i.to_string(), String::new()), |c| (i[..base + c].to_string(), i[base + c + 1..].to_string())) };
-    let mut live = BTreeMap::new();
-    // only `state` needs ssh
-    if cols.contains(&"state") { for (h, t) in &ssh { match running(t) { Ok(m) => { live.insert(h.clone(), m); } Err(e) => eprintln!("warning: {h}: {e}") } } }
     // full rows first (every cell filled), then sort by the shown columns in order, then blank repeated leading cells
     let mut data: Vec<Vec<String>> = vec![];
-    for s in &stacks {
+    for s in stacks {
         // lines of (service, image, domain): each service with its own domains (from its labels), then leftover meta domains
         let mut lines: Vec<(String, String, String)> = vec![];
         for (svc, img, hosts) in &s.services {
@@ -125,6 +121,19 @@ pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>, 
     data.retain(|r| r.iter().any(|c| !c.is_empty()));
     // only with --show: by the shown columns (stable, empty last); the default view keeps stacks by name and services in compose order
     if shown { data.sort_by(|a, b| a.iter().zip(b).map(|(x, y)| (x.is_empty(), x).cmp(&(y.is_empty(), y))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)); }
+    data
+}
+
+pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>, json: bool) -> Result<(), String> {
+    const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
+    let shown = show.is_some();
+    let cols: Vec<&str> = show.as_ref().map_or(COLS.to_vec(), |c| c.iter().map(String::as_str).collect());
+    if let Some(c) = cols.iter().find(|c| !COLS.contains(c)) { return Err(format!("unknown column `{c}` (one of: {})", COLS.join(", "))); }
+    let (stacks, ssh) = filtered(names, hosts)?;
+    let mut live = Live::new();
+    // only `state` needs ssh
+    if cols.contains(&"state") { for (h, t) in &ssh { match running(t) { Ok(m) => { live.insert(h.clone(), m); } Err(e) => eprintln!("warning: {h}: {e}") } } }
+    let data = ls_rows(&stacks, &live, &cols, shown);
     if json {
         let objs: Vec<_> = data.iter().map(|r| serde_json::Value::Object(cols.iter().zip(r).map(|(c, v)| (c.to_string(), v.clone().into())).collect())).collect();
         println!("{}", serde_json::to_string_pretty(&objs).map_err(|e| e.to_string())?);
@@ -144,13 +153,17 @@ pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>, 
     Ok(())
 }
 
-/// Git vs hosts: missing (in Git, no containers), extra (containers, not in Git), differs (deployed compose.yml != Git). Returns the number of findings.
-pub(crate) fn drift(json: bool) -> Result<usize, String> {
+/// One drift finding: host, stack, kind (missing|extra|differs), text.
+pub(crate) type Finding = (String, String, &'static str, &'static str);
+
+/// Git vs hosts: missing (in Git, no containers), extra (containers, not in Git), differs (deployed compose.yml != Git).
+/// Returns the findings and the hosts that were skipped (host, last error line).
+pub(crate) fn find_drift() -> Result<(Vec<Finding>, Vec<(String, String)>), String> {
     let r = root();
     let (stacks, ssh) = load(&r)?;
-    let mut found: Vec<(String, String, &str, &str)> = vec![]; // host, stack, kind, text
+    let (mut found, mut skipped) = (vec![], vec![]);
     for (h, t) in &ssh {
-        let live = match running(t) { Ok(l) => l, Err(e) => { eprintln!("warning: {h}: skipped: {}", e.lines().last().unwrap_or("")); continue } };
+        let live = match running(t) { Ok(l) => l, Err(e) => { skipped.push((h.clone(), e.lines().last().unwrap_or("").to_string())); continue } };
         let want: Vec<&Stack> = stacks.iter().filter(|s| &s.host == h).collect();
         // compose.yml hashes on the host (stacks_dir = ~/homelab/stacks, see group_vars)
         let rem = run_on(t, "cd homelab/stacks 2>/dev/null && sha256sum */compose.yml || true")?;
@@ -165,6 +178,13 @@ pub(crate) fn drift(json: bool) -> Result<usize, String> {
         }
         for p in live.keys().filter(|p| !want.iter().any(|s| &s.name == *p)) { found.push((h.clone(), p.clone(), "extra", "extra (running, not in Git)")); }
     }
+    Ok((found, skipped))
+}
+
+/// Prints `find_drift`. Returns the number of findings.
+pub(crate) fn drift(json: bool) -> Result<usize, String> {
+    let (found, skipped) = find_drift()?;
+    for (h, e) in &skipped { eprintln!("warning: {h}: skipped: {e}"); }
     if json {
         let v: Vec<_> = found.iter().map(|(h, s, k, _)| serde_json::json!({"host": h, "stack": s, "kind": k})).collect();
         println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
