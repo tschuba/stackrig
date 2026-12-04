@@ -18,7 +18,7 @@ impl Env {
     }
     fn compose(&self) -> String { fs::read_to_string(self.root.join("stacks/a/compose.yml")).unwrap() }
     fn run(&self, args: &[&str], input: &str) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_strig")).arg("update").args(args)
+        let mut c = Command::new(env!("CARGO_BIN_EXE_strig")).args(if matches!(args.first(), Some(&("outdated" | "pin"))) { &[][..] } else { &["update"][..] }).args(args)
             .env("STRIG_HOME", &self.root).env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap()))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -33,7 +33,7 @@ fn check_without_major_available_only_notes_exclusion() {
     let e = Env::new("nomajor");
     let crane = e.root.join("bin/crane");
     fs::write(&crane, "#!/bin/sh\ncase \"$1\" in\n ls) printf '1.0.0\\n1.1.0\\n';;\n digest) echo sha256:abc;;\nesac\n").unwrap();
-    let s = String::from_utf8_lossy(&e.run(&["--check", "a"], "").stdout).into_owned();
+    let s = String::from_utf8_lossy(&e.run(&["outdated", "--full", "a"], "").stdout).into_owned();
     assert!(s.contains("note: major versions are excluded (use --major)\n"), "{s}");
     assert!(!s.contains("major update available"), "{s}");
 }
@@ -41,13 +41,13 @@ fn check_without_major_available_only_notes_exclusion() {
 #[test]
 fn check_stays_in_major_and_hints_the_jump() {
     let e = Env::new("check");
-    let o = e.run(&["--check", "a"], "");
+    let o = e.run(&["outdated", "--full", "a"], "");
     let s = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(s.contains("1.0.0 -> 1.1.0 (major available: 2.0.0, use --major)"), "{s}");
     assert_eq!(o.status.code(), Some(3), "updates available");
     assert!(s.contains("summary: 2 updates in 1 stacks"), "{s}");
     assert!(s.contains("note: major versions are excluded (use --major); major update available for 2 image(s)"), "{s}");
-    let m = String::from_utf8_lossy(&e.run(&["--check", "--major", "a"], "").stdout).into_owned();
+    let m = String::from_utf8_lossy(&e.run(&["outdated", "--full", "--major", "a"], "").stdout).into_owned();
     assert!(!m.contains("major versions are excluded"), "{m}");
     assert!(e.compose().contains("o/x:1.0.0"));
 }
@@ -76,7 +76,7 @@ fn interactive_quit_writes_nothing() {
 #[test]
 fn check_prints_header_and_service_column() {
     let e = Env::new("hdr");
-    let o = e.run(&["--check", "a"], "");
+    let o = e.run(&["outdated", "--full", "a"], "");
     let l: Vec<Vec<String>> = String::from_utf8_lossy(&o.stdout).lines().map(|x| x.split_whitespace().map(String::from).collect()).collect();
     assert_eq!(l[0][..4], ["STACK", "SERVICE", "IMAGE", "CHANGE"], "{l:?}");
     assert_eq!(l.iter().filter(|r| r[0] == "STACK").count(), 1, "header only once: {l:?}");
@@ -94,7 +94,7 @@ fn variable_versions_are_read_from_and_written_to_env() {
     fs::write(e.root.join("stacks/a/compose.yml"), c).unwrap();
     let env = e.root.join("stacks/a/.env");
     fs::write(&env, "A=1\nTAG=1.0.0\n").unwrap();
-    let s = String::from_utf8_lossy(&e.run(&["--check", "a"], "").stdout).into_owned();
+    let s = String::from_utf8_lossy(&e.run(&["outdated", "--full", "a"], "").stdout).into_owned();
     assert!(s.contains("o/x:${TAG}") && s.contains("1.0.0 -> 1.1.0") && s.contains("o/z:${NOPE}") && s.contains("skipped (variable)"), "{s}");
     assert_eq!(fs::read_to_string(&env).unwrap(), "A=1\nTAG=1.0.0\n", "check writes nothing");
     let o = e.run(&["a"], "");
@@ -119,7 +119,7 @@ fn unreadable_env_skips_in_check_and_fails_on_update() {
     fs::write(e.root.join("stacks/a/compose.yml"), "services:\n  x:\n    image: o/x:${T}\n").unwrap();
     fs::write(e.root.join("stacks/a/.env"), "$ANSIBLE_VAULT;1.1;AES256\nabc\n").unwrap();
     // no ansible-vault in PATH-less env is not guaranteed, so either way decrypt must fail on this junk
-    let o = e.run(&["--check", "a"], "");
+    let o = e.run(&["outdated", "--full", "a"], "");
     assert!(String::from_utf8_lossy(&o.stdout).contains(".env not readable") && o.status.success(), "{}", err(&o));
     let o = e.run(&["a"], "");
     assert!(err(&o).contains(".env not readable") && !o.status.success());
@@ -128,7 +128,7 @@ fn unreadable_env_skips_in_check_and_fails_on_update() {
 #[test]
 fn include_exclude_limit_check_and_update_to_that_service() {
     let e = Env::new("svc");
-    let o = e.run(&["--check", "a", "--include", "y"], "");
+    let o = e.run(&["outdated", "--full", "a", "--include", "y"], "");
     let s = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(s.contains("o/y:1.0.0") && !s.contains("o/x:"), "{s}");
     // interactive: only y is asked (custom tag), x stays; deploy: n
@@ -136,17 +136,11 @@ fn include_exclude_limit_check_and_update_to_that_service() {
     assert_eq!(e.compose(), "services:\n  x:\n    image: o/x:1.0.0\n  y:\n    image: o/y:1.0.1\n", "{}", err(&o));
     // bad usage: unknown service, missing value
     assert!(err(&e.run(&["a", "--include", "nope"], "")).contains("matches no service"));
-    let o = e.run(&["--check", "--all", "--exclude", "*/x"], "");
+    let o = e.run(&["outdated", "--full", "--all", "--exclude", "*/x"], "");
     assert!(!String::from_utf8_lossy(&o.stdout).contains("o/x:"));
     for args in [&["a", "--exclude"][..]] {
         assert_eq!(e.run(args, "").status.code(), Some(2), "{args:?}");
     }
-}
-
-#[test]
-fn interactive_rejects_check_and_pin() {
-    let e = Env::new("rej");
-    for f in ["--check", "--pin"] { assert_eq!(e.run(&["-i", f, "a"], "").status.code(), Some(2), "{f}"); }
 }
 
 #[test]
@@ -180,7 +174,7 @@ fn plain_update_changes_files_but_does_not_deploy() {
     let o = e.run(&["a"], "");
     let s = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(e.compose().contains("o/x:1.1.0") && s.contains("NOT deployed") && !s.contains("[2/4]"), "{s}{}", err(&o));
-    assert_eq!(e.run(&["--check", "--deploy", "a"], "").status.code(), Some(2));
+    assert_eq!(e.run(&["outdated", "--deploy", "a"], "").status.code(), Some(2));
 }
 
 fn git(e: &Env, a: &[&str]) -> String {
@@ -203,7 +197,7 @@ fn repo(name: &str) -> Env {
 #[test]
 fn stack_selection_is_exact() {
     let e = Env::new("sel");
-    for args in [&["--check"][..], &["--check", "--all", "a"], &["a", "--single-branch"], &["--all", "--branch", "--single-branch"], &["a", "--push"], &["a", "--check", "--commit"]] {
+    for args in [&["outdated"][..], &["outdated", "--all", "a"], &["a", "--single-branch"], &["--all", "--branch", "--single-branch"], &["a", "--push"], &["outdated", "a", "--commit"]] {
         assert_eq!(e.run(args, "").status.code(), Some(2), "{args:?}");
     }
 }
@@ -277,7 +271,7 @@ fn pin_commit_message() {
     let e = repo("pin");
     fs::write(e.root.join("stacks/a/compose.yml"), "services:\n  x:\n    image: o/x:latest\n").unwrap();
     git(&e, &["commit", "-qam", "latest"]);
-    let o = e.run(&["--pin", "a", "--commit"], "");
+    let o = e.run(&["pin", "a", "--commit"], "");
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(git(&e, &["log", "-1", "--format=%s"]), "chore(a): pin image digests");
 }
@@ -325,12 +319,12 @@ fn single_branch_with_failed_stack_is_not_pushed() {
 }
 
 #[test]
-fn outdated_and_deployed_imply_check_and_never_write() {
+fn outdated_never_writes_and_rejects_write_flags() {
     let e = Env::new("impl");
     let before = e.compose();
-    for f in ["--outdated", "--deployed"] { e.run(&[f, "a"], ""); assert_eq!(e.compose(), before, "{f}"); }
-    let o = e.run(&["--pin", "--outdated", "a"], "");
-    assert_eq!(o.status.code(), Some(2));
-    assert!(err(&o).contains("try: strig update --check --outdated"), "{}", err(&o));
-    assert_eq!(e.run(&["--deployed", "--deploy", "a"], "").status.code(), Some(2));
+    for f in ["--full", "--deployed"] { e.run(&["outdated", f, "a"], ""); assert_eq!(e.compose(), before, "{f}"); }
+    assert_eq!(e.run(&["outdated", "--full", "--deployed", "a"], "").status.code(), Some(2));
+    assert_eq!(e.run(&["outdated", "-i", "a"], "").status.code(), Some(2));
+    assert_eq!(e.run(&["update", "--pin", "a"], "").status.code(), Some(2));
+    assert_eq!(e.run(&["update", "--check", "a"], "").status.code(), Some(2));
 }

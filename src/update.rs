@@ -279,66 +279,70 @@ fn glob(p: &str, t: &str) -> bool {
     }
 }
 
-#[derive(clap::Parser)]
-#[command(name = "strig update", disable_help_flag = true, disable_version_flag = true)]
-struct Args {
-    stack: Option<String>,
-    #[arg(long)] all: bool,
-    #[arg(long, conflicts_with = "pin")] check: bool,
-    #[arg(long)] pin: bool,
-    #[arg(short, long)] interactive: bool,
-    #[arg(long)] deploy: bool,
-    #[arg(long)] outdated: bool,
-    #[arg(long)] deployed: bool,
-    #[arg(long)] major: bool,
-    #[arg(short, long)] yes: bool,
-    #[arg(long)] commit: bool,
-    #[arg(long)] branch: bool,
-    /// `--single-branch` or `--single-branch=<name>`
-    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")] single_branch: Option<String>,
-    #[arg(long)] push: bool,
-    #[arg(long)] pr: bool,
+#[derive(clap::Args)]
+pub(crate) struct Sel {
+    /// Exactly one stack, or --all
+    #[arg(required_unless_present = "all")] stack: Option<String>,
+    #[arg(long, conflicts_with = "stack")] all: bool,
     #[arg(long)] include: Vec<String>,
     #[arg(long)] exclude: Vec<String>,
 }
 
-/// The option set of `update`, for shell completion (`Cmd::Update` only forwards the raw arguments).
-pub(crate) fn command() -> clap::Command { <Args as clap::CommandFactory>::command() }
+#[derive(clap::Args)]
+pub(crate) struct Git {
+    #[arg(long)] commit: bool,
+    #[arg(long, conflicts_with = "single_branch")] branch: bool,
+    /// `--single-branch` or `--single-branch=<name>`
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")] single_branch: Option<String>,
+    #[arg(long)] push: bool,
+    #[arg(long)] pr: bool,
+}
+
+/// `strig update`: bump fixed tags (and optionally deploy).
+#[derive(clap::Args)]
+pub(crate) struct UpdateArgs {
+    #[command(flatten)] sel: Sel,
+    #[command(flatten)] git: Git,
+    #[arg(short, long)] interactive: bool,
+    #[arg(long)] deploy: bool,
+    #[arg(long)] major: bool,
+    #[arg(short, long)] yes: bool,
+}
+
+/// `strig outdated`: read-only listing of newer tags.
+#[derive(clap::Args)]
+pub(crate) struct OutdatedArgs {
+    #[command(flatten)] sel: Sel,
+    /// List every service, not only those with an update
+    #[arg(long, conflicts_with = "deployed")] full: bool,
+    #[arg(long)] deployed: bool,
+    #[arg(long)] major: bool,
+}
+
+/// `strig pin`: pin `latest`/untagged images to a digest.
+#[derive(clap::Args)]
+pub(crate) struct PinArgs {
+    #[command(flatten)] sel: Sel,
+    #[command(flatten)] git: Git,
+}
 
 struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, dep: bool, outdated: bool, deployed: bool, major: bool, yes: bool, name: Option<String>, single: Option<String>, single_on: bool, branch: bool, pr: bool, push: bool, commit: bool }
 
 impl Opts {
-    fn parse(a: &[String]) -> Result<Opts, String> {
-        let g = <Args as clap::Parser>::try_parse_from(std::iter::once("update").chain(a.iter().map(String::as_str))).map_err(|e| e.render().to_string().trim_start_matches("error: ").to_string())?;
+    fn new(sel: Sel, git: Git, mode: Mode) -> Result<Opts, i32> {
+        Opts::check(sel, git, mode).map_err(|e| { eprintln!("error: {e}"); 2 })
+    }
+    fn check(sel: Sel, git: Git, mode: Mode) -> Result<Opts, String> {
         // `--include db` means `*/db`
         let pat = |v: Vec<String>| v.into_iter().map(|v| if v.contains('/') { v } else { format!("*/{v}") }).collect::<Vec<_>>();
-        let (inc, exc) = (pat(g.include), pat(g.exclude));
-        let mut mode = if g.check { Mode::Check } else if g.pin { Mode::Pin } else { Mode::Update };
-        let (inter, dep) = (g.interactive, g.deploy);
-        let (outdated, deployed) = (g.outdated || g.deployed, g.deployed); // --deployed implies --outdated
-        let single = g.single_branch.clone().filter(|n| !n.is_empty());
-        let single_on = g.single_branch.is_some();
-        let (branch, pr) = (g.branch, g.pr);
-        let push = g.push || pr;
-        let commit = g.commit || branch || single_on;
-        if outdated && mode == Mode::Pin { return Err("--outdated/--deployed do not work with --pin (they only list; try: strig update --check --outdated)".into()); }
-        // a bare --outdated/--deployed only lists: implies --check unless the user asked to write/deploy
-        let writes = inter || dep || g.commit || branch || push || single_on;
-        if outdated && mode == Mode::Update && !writes { mode = Mode::Check; }
-        if deployed && mode != Mode::Check { return Err("--deployed only lists, it cannot be combined with -i/--deploy/--commit/--branch/--push/--pr (try: strig update --check --outdated --deployed)".into()); }
-        if inter && mode != Mode::Update { return Err("-i/--interactive only works with a plain update (not --check/--pin)".into()); }
-        if dep && mode != Mode::Update { return Err("--deploy only works with a plain update (not --check/--pin)".into()); }
-        let name = g.stack;
-        match (name.is_some(), g.all) {
-            (false, false) => return Err("missing stack: give a <stack> or --all".into()),
-            (true, true) => return Err("give either a <stack> or --all, not both".into()),
-            _ => {}
-        }
-        if (commit || push) && mode == Mode::Check { return Err("--commit/--branch/--single-branch/--push/--pr do not work with --check".into()); }
-        if branch && single_on { return Err("--branch and --single-branch cannot be combined".into()); }
+        let single = git.single_branch.clone().filter(|n| !n.is_empty());
+        let single_on = git.single_branch.is_some();
+        let (branch, pr, name) = (git.branch, git.pr, sel.stack);
+        let push = git.push || pr;
+        let commit = git.commit || branch || single_on;
         if single_on && name.is_some() { return Err("--single-branch needs --all (for one stack use --branch)".into()); }
-        if push && !branch && !single_on { return Err(format!("--push/--pr need --branch or --single-branch, e.g. strig update {}{}", name.as_deref().map_or("--all --single-branch".into(), |n| format!("--branch {n}")), if pr { " --pr" } else { " --push" })); }
-        Ok(Opts { inc, exc, mode, inter, dep, outdated, deployed, major: g.major, yes: g.yes, name, single, single_on, branch, pr, push, commit })
+        if push && !branch && !single_on { return Err(format!("--push/--pr need --branch or --single-branch, e.g. strig {} {}{}", if mode == Mode::Pin { "pin" } else { "update" }, name.as_deref().map_or("--all --single-branch".into(), |n| format!("--branch {n}")), if pr { " --pr" } else { " --push" })); }
+        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, dep: false, outdated: false, deployed: false, major: false, yes: false, name, single, single_on, branch, pr, push, commit })
     }
 }
 
@@ -353,8 +357,20 @@ fn today() -> String {
     format!("{:04}{m:02}{d:02}", y + (m <= 2) as i64)
 }
 
-pub(crate) fn update(a: &[String]) -> Result<i32, String> {
-    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit } = match Opts::parse(a) { Ok(o) => o, Err(e) => { eprintln!("error: {e}"); return Ok(2); } };
+pub(crate) fn update(a: UpdateArgs) -> Result<i32, String> {
+    let UpdateArgs { sel, git, interactive, deploy, major, yes } = a;
+    match Opts::new(sel, git, Mode::Update) { Ok(o) => run(Opts { inter: interactive, dep: deploy, major, yes, ..o }), Err(c) => Ok(c) }
+}
+
+pub(crate) fn outdated(a: OutdatedArgs) -> Result<i32, String> {
+    let git = Git { commit: false, branch: false, single_branch: None, push: false, pr: false };
+    match Opts::new(a.sel, git, Mode::Check) { Ok(o) => run(Opts { outdated: !a.full, deployed: a.deployed, major: a.major, ..o }), Err(c) => Ok(c) }
+}
+
+pub(crate) fn pin(a: PinArgs) -> Result<i32, String> { Opts::new(a.sel, a.git, Mode::Pin).map_or_else(Ok, run) }
+
+fn run(o: Opts) -> Result<i32, String> {
+    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit } = o;
     let name = name.as_deref();
     let root = ops::root();
     let (stacks, ssh) = ops::load(&root)?;
@@ -554,19 +570,6 @@ pub(crate) fn update(a: &[String]) -> Result<i32, String> {
 mod tests {
     use super::*;
     fn v(x: &[&str]) -> Vec<String> { x.iter().map(|s| s.to_string()).collect() }
-    #[test]
-    fn parse_opts() {
-        let p = |x: &[&str]| Opts::parse(&v(x)).map(|_| ()).unwrap_err();
-        assert!(p(&["--chek", "a"]).contains("--check"));
-        assert!(p(&["a", "b"]).contains("unexpected argument"));
-        assert!(p(&["--check", "--pin", "a"]).contains("cannot be used"));
-        assert!(Opts::parse(&v(&["--include=db", "--exclude", "x/y", "a"])).is_ok_and(|o| o.inc == ["*/db"] && o.exc == ["x/y"]));
-        assert!(Opts::parse(&v(&["--all", "--single-branch=x"])).is_ok_and(|o| o.single.as_deref() == Some("x")));
-        assert!(Opts::parse(&v(&["--all", "--single-branch"])).is_ok_and(|o| o.single_on && o.single.is_none()));
-        assert!(p(&["--push", "--all"]).contains("--branch"));
-        assert!(p(&[]).contains("missing stack"));
-        assert!(Opts::parse(&v(&["--all", "--single-branch=x", "--push"])).is_ok());
-    }
     #[test]
     fn dates() {
         assert_eq!(today().len(), 8);

@@ -56,11 +56,13 @@ fn main() {
         Env { action, stack } => newstack::env(if matches!(action, cli::EnvAction::View) { "view" } else { "edit" }, &stack).map(|_| 0),
         Completions { shell } => {
             use clap::CommandFactory;
-            let mut c = cli::Cli::command().mut_subcommand("update", |_| update::command().name("update"));
+            let mut c = cli::Cli::command();
             clap_complete::generate(shell, &mut c, "strig", &mut std::io::stdout());
             Ok(0)
         }
-        Update { args } => update::update(&args),
+        Update(a) => update::update(a),
+        Outdated(a) => update::outdated(a),
+        Pin(a) => update::pin(a),
         Deploy { host, stack, pull, remove_orphans, ansible } => ops::deploy(stack.as_deref(), host.as_deref(), pull, remove_orphans, &ansible),
         New { name, host, auth, c } => newstack::new(&name, &host, auth, &c).map(|_| 0),
         Add { stack, service, c } => newstack::add(&stack, &service, &c).map(|_| 0),

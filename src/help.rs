@@ -13,7 +13,9 @@ LOCAL STACKS (a directory with a compose file):
 HOMELAB (Git repo + Ansible; run in the repo or set STRIG_HOME):
     ls          List stacks: host, state, service, image, tag, domains, auth (--show for columns)
     drift       Compare Git with the hosts (missing, extra, differs)
-    update      Check for newer image tags, pin digests, update a stack (pull, deploy, health check)
+    outdated    List newer image tags (read-only, exit 3 if any)
+    update      Bump image tags of a stack (pull, deploy, health check)
+    pin         Pin `latest`/untagged images to a digest
     new         Create a stack (compose.yml, meta.yml, vault .env, host_vars)
     add         Add a service to a stack
     env         View or edit the vault-encrypted .env of a stack
@@ -156,20 +158,12 @@ Compares Git with what runs on each host; prints one line per finding, or `no dr
     differs   ~/homelab/stacks/<n>/compose.yml on the host is missing or != compose.yml in Git (only compose.yml is compared)
 
 Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a warning.",
-        "update" => "strig update [mode] [select] [git] [--deploy] <stack> | --all      (exactly one stack or --all)
+        "update" => "strig update [select] [git] [--deploy] [-i] [--major] <stack> | --all      (exactly one stack or --all)
 
-MODE (default: bump fixed tags to the newest one in compose.yml)
-    --check            Show newer tags (same format: prefix, suffix, number of parts) and the registry digest of `latest`. Writes nothing.
-    --pin              Rewrite `latest`/untagged images to repo:<tag>@sha256:<digest> (tag found by digest among the 20 newest
-                       plain version tags; else repo:latest@sha256:...). Edits compose.yml only, you commit.
-    -i, --interactive  Plain update only: per image `Y` apply, `n` keep, a tag to use that version instead (checked in the registry),
+Bumps fixed tags in compose.yml to the newest one (same format: prefix, suffix, number of parts).
+    -i, --interactive  Per image `Y` apply, `n` keep, a tag to use that version instead (checked in the registry),
                        `q` abort (nothing written). Images without a newer tag can be changed by typing a tag, too.
                        Afterwards asks before deploying. Prompts go to stderr.
-
-LISTING (implies --check unless -i/--deploy/--commit/... is given; not with --pin)
-    --outdated         Only list services with an update. `latest` and major-only services are counted in the summary line, not listed.
-    --deployed         Implies --check --outdated: compare `latest` with the digest pulled on the host (ssh, docker image inspect);
-                       a different digest counts as an update.
     --major            Also take major jumps. Default: stay in the same major (for 0.x the first non-zero part counts: 0.21.x stays 0.21.x);
                        a higher one is only shown as `(major available: ...)`.
 
@@ -184,8 +178,8 @@ DEPLOY
                        change and the output says `NOT deployed; run: strig deploy <stack>`. With -i the deploy is asked instead.
     -y, --yes          With --deploy on a terminal: do not ask before deploying (without a terminal it never asks).
 
-GIT (not with --check)
-    --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`, `... pin image digests` for --pin)
+GIT
+    --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`)
                        on the current branch. Aborts a stack whose compose/.env files have uncommitted changes (exit 1).
     --branch           Commit each stack on its own branch `strig/update-<stack>-<YYYYMMDD>`, started from the repo's default branch (must be
                        checked out and not behind origin; existing branches abort). Switches back to it after each stack. Implies --commit.
@@ -195,11 +189,28 @@ GIT (not with --check)
 
 DETAILS
     With --deploy also `docker pull` all images on the host, `strig deploy` (Ansible), then wait up to 120 s for health: Docker healthcheck,
-    else running without restarts. Exit 1 on failure; with --check exit 3 means updates are available (0 = none); usage errors exit 2.
+    else running without restarts. Exit 1 on failure; usage errors exit 2.
     No automatic rollback (git revert + `strig deploy`). No backup yet.
     Images with `${VAR}` are listed as `skipped (variable)` and never changed or pulled; a downgrade (typed tag older than current) is not reported.
+    To only look: `strig outdated`. To pin digests: `strig pin`.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",
+        "outdated" => "strig outdated [--full] [--deployed] [--major] [--include <p>] [--exclude <p>] <stack> | --all
+
+Read-only: shows newer tags (and the registry digest of `latest`); writes nothing. Exit 3 if updates are available, 0 if none, 1 on errors.
+By default only services with an update are listed; `latest` and major-only services are counted in the summary line.
+    --full             List every service.
+    --deployed         Compare `latest`/pinned digests with the digest pulled on the host (ssh, docker image inspect);
+                       a different digest counts as an update.
+    --major            Also take major jumps (see `strig help update`).
+    --include/--exclude  Select services, as for `strig update`.
+
+Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",
+        "pin" => "strig pin [--include <p>] [--exclude <p>] [--commit|--branch|--single-branch[=<name>]] [--push] [--pr] <stack> | --all
+
+Rewrites `latest`/untagged images to repo:<tag>@sha256:<digest> (tag found by digest among the 20 newest plain version tags;
+else repo:latest@sha256:...). Edits compose.yml only (and commits with `chore(<stack>): pin image digests` if asked); never deploys.
+Select and git options work as for `strig update` (`strig help update`).",
         "domain" => "strig domain add|rm <stack> <domain|sub> [--dry-run]
 
 Adds/removes a domain in stacks/<stack>/meta.yml and in the Traefik Host(...) rule of the compose file.

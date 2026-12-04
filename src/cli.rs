@@ -65,9 +65,12 @@ pub(crate) enum Cmd {
     /// Leave Coolify: import, migrate, move, proxy, route
     #[command(subcommand)]
     Coolify(Coolify),
-    /// Check for newer image tags, pin digests, update a stack
-    /// Arguments are parsed by `update::Opts` (its own clap parser)
-    Update { #[arg(allow_hyphen_values = true, trailing_var_arg = true)] args: Vec<String> },
+    /// Bump image tags of a stack (pull, deploy, health check)
+    Update(crate::update::UpdateArgs),
+    /// List newer image tags (read-only; exit 3 if there are any)
+    Outdated(crate::update::OutdatedArgs),
+    /// Pin `latest`/untagged images to a digest
+    Pin(crate::update::PinArgs),
     /// Print a shell completion script (bash, zsh, fish, ...)
     Completions { shell: clap_complete::Shell },
     /// Run Ansible for one stack or host; flags after the stack go to ansible-playbook
@@ -82,7 +85,7 @@ pub(crate) enum Cmd {
 }
 
 /// Commands handled here; everything else still goes through the old parsers.
-pub(crate) const CMDS: [&str; 15] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move", "render", "up", "doctor", "coolify", "update", "completions"];
+pub(crate) const CMDS: [&str; 17] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move", "render", "up", "doctor", "coolify", "update", "outdated", "pin", "completions"];
 
 #[derive(Subcommand)]
 pub(crate) enum Coolify {
