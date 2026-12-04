@@ -52,19 +52,20 @@ pub(crate) fn load(root: &std::path::Path) -> Result<(Vec<Stack>, BTreeMap<Strin
     Ok((out, ssh))
 }
 
-/// (project, running containers, all containers) per compose project on a host.
-pub(crate) fn running(ssh: &str) -> Result<BTreeMap<String, (usize, usize)>, String> {
-    let o = run_on(ssh, r#"docker ps -a --format '{{.Label "com.docker.compose.project"}} {{.State}}'"#)?;
-    let mut m: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for l in o.lines() {
-        let Some((p, s)) = l.split_once(' ') else { continue };
-        if p.is_empty() { continue; }
-        let e = m.entry(p.into()).or_default();
-        e.1 += 1;
-        if s == "running" { e.0 += 1; }
-    }
-    Ok(m)
+/// (project, service, state) per compose container on a host.
+pub(crate) fn containers(ssh: &str) -> Result<Vec<(String, String, String)>, String> {
+    let o = run_on(ssh, r#"docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.State}}'"#)?;
+    Ok(o.lines().filter_map(|l| { let mut p = l.splitn(3, '|'); Some((p.next()?.into(), p.next()?.into(), p.next()?.into())) }).filter(|(p, _, _): &(String, String, String)| !p.is_empty()).collect())
 }
+
+/// (project -> running containers, all containers).
+pub(crate) fn counts(c: &[(String, String, String)]) -> BTreeMap<String, (usize, usize)> {
+    let mut m: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for (p, _, s) in c { let e = m.entry(p.clone()).or_default(); e.1 += 1; if s == "running" { e.0 += 1; } }
+    m
+}
+
+pub(crate) fn running(ssh: &str) -> Result<BTreeMap<String, (usize, usize)>, String> { containers(ssh).map(|c| counts(&c)) }
 
 fn table(rows: Vec<Vec<String>>) {
     let w: Vec<usize> = (0..rows[0].len()).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap()).collect();
