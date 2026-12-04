@@ -1,14 +1,6 @@
 use crate::coolify::{run_on, run_on_in};
 use serde_json::Value;
 
-/// Removes `name value` from `a` and returns the value.
-pub(crate) fn take_opt(a: &mut Vec<String>, name: &str) -> Option<String> {
-    let i = a.iter().position(|x| x == name)?;
-    let v = a.get(i + 1).cloned().unwrap_or_else(|| { eprintln!("{name} needs a value"); std::process::exit(2) });
-    a.drain(i..=i + 1);
-    Some(v)
-}
-
 /// `route` options; `from`/`to` default to `local`.
 #[derive(Default)]
 pub(crate) struct RouteOpts { pub from: Option<String>, pub to: Option<String>, pub upstream: Option<String>, pub dest: Option<String>, pub resolver: Option<String>, pub dry: bool }

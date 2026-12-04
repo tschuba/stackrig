@@ -127,7 +127,7 @@ fn all_checks_every_stack_dir_and_fails_if_any_fails() {
 fn all_without_dir_is_a_usage_error() {
     let o = Env::new("usage").run(&["--all"]);
     assert_eq!(o.status.code(), Some(2));
-    assert!(out(&o).contains("usage: strig doctor"), "{}", out(&o));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--all"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]

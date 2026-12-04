@@ -41,7 +41,7 @@ pub(crate) fn move_coolify(name: &str, target: &str, from: &str, stop: bool, tru
     let stopped: Vec<&str> = running.split_whitespace().collect();
     if !stopped.is_empty() { run_on(from, &format!("sudo -n docker stop {}", stopped.join(" ")))?; }
     let result = (|| -> Result<(), String> {
-        if !has_proxy { proxy(&mut ["strig", "proxy", "up", "--trust", trust.unwrap()].map(String::from).to_vec(), false)?; }
+        if !has_proxy { proxy(Some((trust.unwrap(), 8080)), "local", false)?; }
         println!("{}", import_coolify(from, target, &only)?);
         if !is_app && migrate_coolify(from, target, &only)? > 0 { return Err("migrate reported problems (see above)".into()); }
         let dir = std::path::Path::new(target).join(name);

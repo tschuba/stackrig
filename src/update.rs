@@ -351,7 +351,7 @@ fn today() -> String {
 }
 
 pub(crate) fn update(a: &[String]) -> Result<i32, String> {
-    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit } = Opts::parse(a)?;
+    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit } = match Opts::parse(a) { Ok(o) => o, Err(e) => { eprintln!("error: {e}"); return Ok(2); } };
     let name = name.as_deref();
     let root = ops::root();
     let (stacks, ssh) = ops::load(&root)?;

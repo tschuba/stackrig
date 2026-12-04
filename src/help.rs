@@ -83,12 +83,12 @@ Coolify's Traefik reloads it by itself. Use together with STRIG_BEHIND_PROXY=1 a
     --dry-run    Print the config, write nothing
 
 Refused if <dir>/.lock exists. Writes .env.generated like `render`.",
-        "doctor" => "strig doctor [fix] [<dir> | --all <root>]
+        "doctor" => "strig doctor [--fix] [<dir> | --all <root>]
 
 Checks: Docker and Compose reachable, network `proxy`. With a dir: renders a temp copy and reports
 locks, render errors, variables without a value, secrets `up` would newly generate, and .env* readable by others.
 
-    fix          Create network `proxy`, set .env/.env.generated to mode 600
+    --fix        Create network `proxy`, set .env/.env.generated to mode 600
     <dir>        Check one stack
     --all <root> Check every stack dir below <root>
 

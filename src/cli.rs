@@ -49,6 +49,24 @@ pub(crate) enum Cmd {
     /// Move a stack to another host
     #[command(visible_alias = "move")]
     Mv { stack: String, #[arg(long)] to: String, #[arg(long)] dry_run: bool },
+    /// Print the final compose YAML of a stack
+    Render { #[arg(required_unless_present = "all")] dir: Option<String>, #[arg(long, value_name = "ROOT", conflicts_with = "dir")] all: Option<String> },
+    /// Render and start a stack with `docker compose up`
+    #[command(trailing_var_arg = true)]
+    Up { dir: String, #[arg(allow_hyphen_values = true)] compose_args: Vec<String> },
+    /// Check host and stacks for problems
+    Doctor {
+        #[arg(long)] fix: bool,
+        #[arg(long, value_name = "ROOT", conflicts_with = "rest")] all: Option<String>,
+        /// `[fix] [<dir>]` (a leading `fix` is the old spelling of --fix)
+        rest: Vec<String>,
+    },
+    /// Leave Coolify: import, migrate, move, proxy, route
+    #[command(subcommand)]
+    Coolify(Coolify),
+    /// Check for newer image tags, pin digests, update a stack
+    /// Arguments are parsed by `update::Opts` (its own clap parser)
+    Update { #[arg(allow_hyphen_values = true, trailing_var_arg = true)] args: Vec<String> },
     /// Run Ansible for one stack or host; flags after the stack go to ansible-playbook
     #[command(trailing_var_arg = true)]
     Deploy {
@@ -61,4 +79,52 @@ pub(crate) enum Cmd {
 }
 
 /// Commands handled here; everything else still goes through the old parsers.
-pub(crate) const CMDS: [&str; 9] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move"];
+pub(crate) const CMDS: [&str; 14] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move", "render", "up", "doctor", "coolify", "update"];
+
+#[derive(Subcommand)]
+pub(crate) enum Coolify {
+    /// Copy services/applications from a Coolify host
+    Import(ImportArgs),
+    /// Take over generated secrets from a Coolify host
+    Migrate(ImportArgs),
+    /// Move one Coolify service/application here in one go
+    Move {
+        name: String, target_dir: String,
+        #[arg(long, default_value = "local")] from: String,
+        #[arg(long)] stop: bool,
+        #[arg(long)] trust: Option<String>,
+        #[arg(long)] dry_run: bool,
+    },
+    /// Start/stop the inner Traefik behind Coolify's Traefik
+    #[command(subcommand)]
+    Proxy(Proxy),
+    /// Make Coolify's Traefik forward a stack's domains to the stack host
+    Route {
+        dir: String,
+        #[arg(long)] from: Option<String>,
+        #[arg(long)] to: Option<String>,
+        #[arg(long)] upstream: Option<String>,
+        #[arg(long)] dest: Option<String>,
+        #[arg(long)] resolver: Option<String>,
+        #[arg(long)] dry_run: bool,
+    },
+}
+
+#[derive(Args)]
+pub(crate) struct ImportArgs {
+    pub host: String,
+    pub target_dir: String,
+    #[arg(long, value_delimiter = ',')] pub only: Vec<String>,
+    #[arg(long)] pub dry_run: bool,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Proxy {
+    Up {
+        #[arg(long)] trust: String,
+        #[arg(long, default_value_t = 8080)] port: u16,
+        #[arg(long, default_value = "local")] to: String,
+        #[arg(long)] dry_run: bool,
+    },
+    Down { #[arg(long, default_value = "local")] to: String },
+}

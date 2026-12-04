@@ -39,7 +39,7 @@ pub(crate) fn doctor_host(fix: bool) -> usize {
     match docker(&net) {
         Some(c) => check(true, format!("network `proxy` exists, containers in it: {}", if c.is_empty() { "none".into() } else { c })),
         None if fix && docker(&["network", "create", "proxy"]).is_some() => println!("FIXED    network `proxy` created"),
-        None => check(false, "network `proxy` is missing (`doctor fix` or `docker network create proxy`)".into()),
+        None => check(false, "network `proxy` is missing (`doctor --fix` or `docker network create proxy`)".into()),
     }
     failed
 }
@@ -86,16 +86,11 @@ pub(crate) fn doctor_stack(dir: &std::path::Path, fix: bool) -> usize {
     issues.iter().filter(|(l, _)| *l == "ERROR").count()
 }
 
-/// `doctor [fix] [<dir> | --all <dir>]`: host checks, plus stack checks if a dir is given. Exit code 1 if errors remain.
-pub(crate) fn doctor(args: &[String]) -> i32 {
-    let mut rest: Vec<&str> = args.iter().map(String::as_str).collect();
-    let fix = rest.first() == Some(&"fix");
-    if fix { rest.remove(0); }
-    let all = rest.first() == Some(&"--all");
-    if all { rest.remove(0); }
-    if all && rest.is_empty() { eprintln!("usage: strig doctor [fix] [<dir> | --all <root>]   (see `strig help doctor`)"); return 2; }
+/// `doctor [--fix] [<dir> | --all <root>]`: host checks, plus stack checks if a dir is given. Exit code 1 if errors remain.
+pub(crate) fn doctor(fix: bool, all: Option<&str>, dir: Option<&str>) -> i32 {
+    let (d, all) = (all.or(dir), all.is_some());
     let mut failed = doctor_host(fix);
-    if let Some(d) = rest.first() {
+    if let Some(d) = d {
         let root = std::path::Path::new(d);
         let mut dirs: Vec<std::path::PathBuf> = if all {
             match std::fs::read_dir(root) { Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect(), Err(e) => { eprintln!("{d}: {e}"); return 1 } }

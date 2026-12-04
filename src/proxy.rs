@@ -1,4 +1,4 @@
-use crate::{coolify::{run_on, run_on_in}, route::{host_port, take_opt}};
+use crate::{coolify::{run_on, run_on_in}, route::host_port};
 
 const NAME: &str = "stackrig-proxy";
 
@@ -43,26 +43,18 @@ networks:
 }
 
 /// `proxy up|down [--to <host>] [--trust <ip>] [--port N] [--dry-run]`; `--to` defaults to `local`.
-pub(crate) fn proxy(a: &mut Vec<String>, dry: bool) -> Result<(), String> {
-    let (to, trust, port) = (take_opt(a, "--to"), take_opt(a, "--trust"), take_opt(a, "--port"));
-    let to = to.as_deref().unwrap_or("local");
-    match a.get(2).map(String::as_str) {
-        Some("up") => {
-            let trust = trust.ok_or("--trust <ip of Coolify's Traefik as seen by the inner one> is required")?;
-            let port = port.map_or(Ok(8080), |p| p.parse::<u16>().map_err(|_| format!("bad --port `{p}`")))?;
-            let yaml = proxy_compose(&trust, port)?;
-            if dry { print!("{yaml}"); eprintln!("dry run: nothing was started"); return Ok(()); }
-            let old = run_on(to, &format!("docker inspect {NAME} --format '{{{{json .NetworkSettings.Ports}}}}'")).ok().and_then(|p| host_port(&p));
-            run_on_in(to, &format!("(docker network inspect proxy >/dev/null 2>&1 || docker network create proxy >/dev/null) && docker compose -f - up -d 2>&1"), Some(&yaml))?;
-            eprintln!("inner Traefik `{NAME}` running on {to}, port {port} (trusts {trust})");
-            if let Some(o) = old.filter(|o| *o != port.to_string()) {
-                eprintln!("note: port changed {o} -> {port}; the files written by `strig coolify route` still point to {o}, run `strig coolify route` again for each stack");
-            }
-            Ok(())
-        }
-        Some("down") => { run_on(to, &format!("docker rm -f {NAME}"))?; eprintln!("`{NAME}` removed on {to}"); Ok(()) }
-        _ => Err("usage: strig coolify proxy up --trust <ip> [--port 8080] [--to <host>] [--dry-run] | strig coolify proxy down [--to <host>]".into()),
+/// `up`: create network `proxy` and start the inner Traefik on `to`; `down`: remove it.
+pub(crate) fn proxy(up: Option<(&str, u16)>, to: &str, dry: bool) -> Result<(), String> {
+    let Some((trust, port)) = up else { run_on(to, &format!("docker rm -f {NAME}"))?; eprintln!("`{NAME}` removed on {to}"); return Ok(()) };
+    let yaml = proxy_compose(trust, port)?;
+    if dry { print!("{yaml}"); eprintln!("dry run: nothing was started"); return Ok(()); }
+    let old = run_on(to, &format!("docker inspect {NAME} --format '{{{{json .NetworkSettings.Ports}}}}'")).ok().and_then(|p| host_port(&p));
+    run_on_in(to, &format!("(docker network inspect proxy >/dev/null 2>&1 || docker network create proxy >/dev/null) && docker compose -f - up -d 2>&1"), Some(&yaml))?;
+    eprintln!("inner Traefik `{NAME}` running on {to}, port {port} (trusts {trust})");
+    if let Some(o) = old.filter(|o| *o != port.to_string()) {
+        eprintln!("note: port changed {o} -> {port}; the files written by `strig coolify route` still point to {o}, run `strig coolify route` again for each stack");
     }
+    Ok(())
 }
 
 #[cfg(test)]

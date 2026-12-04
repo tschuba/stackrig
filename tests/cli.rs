@@ -84,7 +84,7 @@ fn import_migrate_without_host_or_dir_is_a_usage_error() {
     for args in [&["coolify", "import"][..], &["coolify", "migrate", "local"]] {
         let o = e.run(args);
         assert_eq!(o.status.code(), Some(2), "{args:?}");
-        assert!(out(&o).contains("usage: strig coolify import|migrate"), "{args:?}: {}", out(&o));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("required arguments"), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
 }
 
@@ -269,7 +269,7 @@ fn inner_proxy_container_switches_labels_and_proxy_up_runs_on_the_host() {
     assert!(!String::from_utf8_lossy(&o.stdout).contains("certresolver"), "label container must switch the mode");
     e.script("docker", &format!("echo \"$*\" >> {}\ncat >> {}.stdin", log.display(), log.display()));
     assert!(String::from_utf8_lossy(&e.run(&["render", d.to_str().unwrap()]).stdout).contains("certresolver"));
-    assert_eq!(e.run(&["coolify", "proxy", "up"]).status.code(), Some(1), "--trust is required");
+    assert_eq!(e.run(&["coolify", "proxy", "up"]).status.code(), Some(2), "--trust is required");
     let o = e.run(&["coolify", "proxy", "up", "--trust", "10.0.0.2", "--port", "8081"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let sent = fs::read_to_string(format!("{}.stdin", log.display())).unwrap();
