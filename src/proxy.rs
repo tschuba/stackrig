@@ -52,7 +52,7 @@ pub(crate) fn proxy(up: Option<(&str, u16)>, to: &str, dry: bool) -> Result<(), 
     run_on_in(to, &format!("(docker network inspect proxy >/dev/null 2>&1 || docker network create proxy >/dev/null) && docker compose -f - up -d 2>&1"), Some(&yaml))?;
     eprintln!("inner Traefik `{NAME}` running on {to}, port {port} (trusts {trust})");
     if let Some(o) = old.filter(|o| *o != port.to_string()) {
-        eprintln!("note: port changed {o} -> {port}; the files written by `strig coolify route` still point to {o}, run `strig coolify route` again for each stack");
+        eprintln!("note: port changed {o} -> {port}; the files written by `strig coolify proxy route` still point to {o}, run `strig coolify proxy route` again for each stack");
     }
     Ok(())
 }

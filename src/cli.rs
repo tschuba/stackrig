@@ -62,7 +62,7 @@ pub(crate) enum Cmd {
         /// `[fix] [<dir>]` (a leading `fix` is the old spelling of --fix)
         rest: Vec<String>,
     },
-    /// Leave Coolify: import, migrate, move, proxy, route
+    /// Leave Coolify: import, move, proxy (incl. route)
     #[command(subcommand)]
     Coolify(Coolify),
     /// Bump image tags of a stack (pull, deploy, health check)
@@ -89,10 +89,8 @@ pub(crate) const CMDS: [&str; 17] = ["ls", "drift", "env", "deploy", "new", "add
 
 #[derive(Subcommand)]
 pub(crate) enum Coolify {
-    /// Copy services/applications from a Coolify host
+    /// Copy services/applications from a Coolify host (--secrets: take over their generated secrets)
     Import(ImportArgs),
-    /// Take over generated secrets from a Coolify host
-    Migrate(ImportArgs),
     /// Move one Coolify service/application here in one go
     Move {
         name: String, target_dir: String,
@@ -104,16 +102,6 @@ pub(crate) enum Coolify {
     /// Start/stop the inner Traefik behind Coolify's Traefik
     #[command(subcommand)]
     Proxy(Proxy),
-    /// Make Coolify's Traefik forward a stack's domains to the stack host
-    Route {
-        dir: String,
-        #[arg(long)] from: Option<String>,
-        #[arg(long)] to: Option<String>,
-        #[arg(long)] upstream: Option<String>,
-        #[arg(long)] dest: Option<String>,
-        #[arg(long)] resolver: Option<String>,
-        #[arg(long)] dry_run: bool,
-    },
 }
 
 #[derive(Args)]
@@ -121,6 +109,8 @@ pub(crate) struct ImportArgs {
     pub host: String,
     pub target_dir: String,
     #[arg(long, value_delimiter = ',')] pub only: Vec<String>,
+    /// Second step: take over the generated secrets of already imported services and remove the import lock
+    #[arg(long)] pub secrets: bool,
     #[arg(long)] pub dry_run: bool,
 }
 
@@ -133,4 +123,14 @@ pub(crate) enum Proxy {
         #[arg(long)] dry_run: bool,
     },
     Down { #[arg(long, default_value = "local")] to: String },
+    /// Make Coolify's Traefik forward a stack's domains to the stack host
+    Route {
+        dir: String,
+        #[arg(long)] from: Option<String>,
+        #[arg(long)] to: Option<String>,
+        #[arg(long)] upstream: Option<String>,
+        #[arg(long)] dest: Option<String>,
+        #[arg(long)] resolver: Option<String>,
+        #[arg(long)] dry_run: bool,
+    },
 }

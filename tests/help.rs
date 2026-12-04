@@ -4,7 +4,7 @@ fn strig(args: &[&str]) -> Output { Command::new(env!("CARGO_BIN_EXE_strig")).ar
 fn out(o: &Output) -> String { String::from_utf8_lossy(&o.stdout).into_owned() }
 fn err(o: &Output) -> String { String::from_utf8_lossy(&o.stderr).into_owned() }
 
-const CMDS: [&str; 17] = ["new", "add", "render", "up", "coolify", "proxy", "route", "doctor", "import", "migrate", "ls", "drift", "deploy", "update", "outdated", "pin", "completions"];
+const CMDS: [&str; 15] = ["new", "add", "render", "up", "coolify", "proxy", "doctor", "import", "ls", "drift", "deploy", "update", "outdated", "pin", "completions"];
 
 #[test]
 fn overview_lists_all_commands() {
@@ -60,11 +60,15 @@ fn help_does_not_touch_the_filesystem() {
 fn coolify_namespace_and_moved_commands() {
     assert!(out(&strig(&["coolify", "--help"])).contains("strig coolify <import"));
     assert_eq!(out(&strig(&["help", "coolify", "proxy"])), out(&strig(&["coolify", "proxy", "--help"])));
-    for c in ["import", "migrate", "proxy", "route"] {
+    for c in ["import", "proxy"] {
         let o = strig(&[c, "x"]);
         assert_eq!(o.status.code(), Some(2), "{c}");
         assert!(err(&o).contains(&format!("moved to `strig coolify {c}`")), "{c}");
     }
+    assert!(err(&strig(&["migrate", "x"])).contains("import --secrets"));
+    assert!(err(&strig(&["route", "x"])).contains("proxy route"));
+    assert_eq!(out(&strig(&["help", "coolify", "proxy", "route"])), out(&strig(&["coolify", "proxy", "route", "--help"])));
+    assert!(out(&strig(&["coolify", "proxy", "route", "--help"])).starts_with("strig coolify proxy route"));
     assert_eq!(strig(&["coolify", "bogus"]).status.code(), Some(2));
 }
 

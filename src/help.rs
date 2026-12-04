@@ -1,5 +1,5 @@
 
-pub(crate) const HELP: &str = "strig - run Coolify compose stacks without Coolify (Traefik labels, generated secrets, import/migrate)
+pub(crate) const HELP: &str = "strig - run Coolify compose stacks without Coolify (Traefik labels, generated secrets, import)
 
 USAGE:
     strig <command> [args]
@@ -8,7 +8,7 @@ LOCAL STACKS (a directory with a compose file):
     render      Print the final compose YAML of a stack (writes .env.generated)
     up          Render and start a stack with `docker compose up`
     doctor      Check host and stacks for problems
-    coolify     Leave Coolify: import, migrate, move, proxy, route (`strig help coolify`)
+    coolify     Leave Coolify: import, move, proxy (`strig help coolify`)
 
 HOMELAB (Git repo + Ansible; run in the repo or set STRIG_HOME):
     ls          List stacks: host, state, service, image, tag, domains, auth (--show for columns)
@@ -34,13 +34,11 @@ A stack is a directory with a compose file; its name (lowercase) is the compose 
 
 pub(crate) fn help_for(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "coolify" => "strig coolify <import|migrate|move|proxy|route> ...
+        "coolify" => "strig coolify <import|move|proxy> ...
 
-    import    Copy services/applications from a Coolify host
-    migrate   Take over generated secrets from a Coolify host
+    import    Copy services/applications from a Coolify host (`--secrets`: take over their generated secrets)
     move      Move one Coolify service/application here in one go (data, up, route)
-    proxy     Start/stop the inner Traefik behind Coolify's Traefik
-    route     Make Coolify's Traefik forward a stack's domains to the stack host
+    proxy     Start/stop the inner Traefik behind Coolify's Traefik; `proxy route` points Coolify's Traefik at a stack
 
 Details: `strig help coolify <command>` or `strig coolify <command> --help`.",
         "render" => "strig render <dir> | strig render --all <root>
@@ -71,8 +69,8 @@ down  Removes the container.
     --dry-run     Print the compose file only
 
 While a container with that label exists (running or not), `render`/`up` emit plain http labels (no TLS, no redirect)
-because Coolify's Traefik terminates TLS. STRIG_BEHIND_PROXY=1|0 forces the mode. Then: `strig coolify route`.",
-        "route" => "strig coolify route <dir> [--from <host>] [--to <host>] [--upstream <url>] [--dest <path>] [--resolver <name>] [--dry-run]
+because Coolify's Traefik terminates TLS. STRIG_BEHIND_PROXY=1|0 forces the mode. Then: `strig coolify proxy route`.",
+        "route" => "strig coolify proxy route <dir> [--from <host>] [--to <host>] [--upstream <url>] [--dest <path>] [--resolver <name>] [--dry-run]
 
 Makes Coolify's Traefik forward the domains of the stack in <dir> to a stack host, by writing
 <dest>/stackrig-<stack>.yaml (one file per stack, entryPoint https, certResolver letsencrypt) on the Coolify host.
@@ -99,23 +97,23 @@ locks, render errors, variables without a value, secrets `up` would newly genera
     --all <root> Check every stack dir below <root>
 
 Exit code 1 if errors remain (warnings do not count).",
-        "import" | "migrate" => "strig coolify import|migrate <host|local> <target-dir> [--only a,b] [--dry-run]
+        "import" => "strig coolify import [--secrets] <host|local> <target-dir> [--only a,b] [--dry-run]
 
-    import    Writes per Coolify service/application docker-compose.yml (domains filled in) and the
-              user's .env into <target-dir>/<name>/. Never overwrites. Sets .lock so render/up refuse
-              the stack until `migrate` ran.
-    migrate   Takes over the generated SERVICE_* secrets into .env.generated and removes the import
-              lock (only the one `import` wrote).
+    import            Writes per Coolify service/application docker-compose.yml (domains filled in) and the
+                      user's .env into <target-dir>/<name>/. Never overwrites. Sets .lock so render/up refuse
+                      the stack until `import --secrets` ran.
+    import --secrets  Second step: takes over the generated SERVICE_* secrets into .env.generated and removes the import
+                      lock (only the one `import` wrote).
 
     <host>      user@host over ssh (needs `sudo -n` for docker and /data/coolify), or `local` to run on the Coolify machine
     --only a,b  Only these Coolify services/applications (default: all); unknown names are an error
     --dry-run   Run the real code on a throw-away copy; nothing below <target-dir> changes
 
-Exit code 1 on errors (and for migrate when stacks need attention).",
+Exit code 1 on errors (and for --secrets when stacks need attention).",
         "coolify-move" => "strig coolify move <name> <target-dir> [--from <host|local>] [--stop] [--trust <ip>] [--dry-run]
 
 Runs on the stack host (here). Steps: stop the Coolify containers (--stop), start the inner Traefik if missing (--trust),
-import into <target-dir>/<name> (+ migrate for services), copy named volumes into <stack>_<volume>, `up`, `route` into Coolify's Traefik.
+import into <target-dir>/<name> (+ --secrets for services), copy named volumes into <stack>_<volume>, `up`, `route` into Coolify's Traefik.
 
     --from <h>    Coolify host (user@host, or `local` = Coolify runs on this machine, default). Needed if Coolify is elsewhere.
     --stop        Stop the running Coolify containers; without it a still-running service/application aborts the move

@@ -6,7 +6,7 @@ fn safe(s: &str) -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanu
 /// Shell snippet running `cmd` on `host` (no single quotes in `cmd`), for piping between two hosts.
 fn on(host: &str, cmd: &str) -> String { if host == "local" { cmd.into() } else { format!("ssh -o BatchMode=yes {host} '{cmd}'") } }
 
-/// `move coolify <name> <dir> ...`: stop, import, migrate, copy volumes, up, route. See `strig help move`.
+/// `move coolify <name> <dir> ...`: stop, import, import --secrets, copy volumes, up, route. See `strig help move`.
 pub(crate) fn move_coolify(name: &str, target: &str, from: &str, stop: bool, trust: Option<&str>, dry: bool) -> Result<(), String> {
     if !safe(from) { return Err(format!("bad --from {from}")); }
     let (apps, services) = (coolify_apps(from)?, coolify_services(from)?);

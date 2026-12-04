@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-/// `migrate --dry-run` must run the real code (lock removed, .env.generated written) but only in a copy: the target stays untouched.
+/// `import --secrets --dry-run` must run the real code (lock removed, .env.generated written) but only in a copy: the target stays untouched.
 #[test]
 fn migrate_dry_run_leaves_target_untouched() {
     let root = std::env::temp_dir().join(format!("strig-dry-{}", std::process::id()));
@@ -13,10 +13,10 @@ fn migrate_dry_run_leaves_target_untouched() {
     fs::set_permissions(&sudo, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(target.join("svc/docker-compose.yml"), "services:\n  a:\n    image: x\n    environment:\n      - P=${SERVICE_PASSWORD_DB}\n").unwrap();
     let lock = target.join("svc/.lock");
-    let lock_text = "import coolify: waiting for `strig coolify migrate` (render/up would create new random values)";
+    let lock_text = "import coolify: waiting for `strig coolify import --secrets` (render/up would create new random values)";
     fs::write(&lock, lock_text).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_strig")).args(["coolify", "migrate", "local"]).arg(&target).arg("--dry-run")
+    let out = Command::new(env!("CARGO_BIN_EXE_strig")).args(["coolify", "import", "--secrets", "local"]).arg(&target).arg("--dry-run")
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())).output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("svc: 1 lines of .env.generated taken over"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
