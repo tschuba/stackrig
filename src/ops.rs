@@ -85,7 +85,7 @@ fn filtered(names: &[String], hosts: &[String]) -> Result<(Vec<Stack>, BTreeMap<
     Ok((stacks, ssh))
 }
 
-pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>) -> Result<(), String> {
+pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>, json: bool) -> Result<(), String> {
     const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
     let shown = show.is_some();
     let cols: Vec<&str> = show.as_ref().map_or(COLS.to_vec(), |c| c.iter().map(String::as_str).collect());
@@ -125,6 +125,11 @@ pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>) 
     data.retain(|r| r.iter().any(|c| !c.is_empty()));
     // only with --show: by the shown columns (stable, empty last); the default view keeps stacks by name and services in compose order
     if shown { data.sort_by(|a, b| a.iter().zip(b).map(|(x, y)| (x.is_empty(), x).cmp(&(y.is_empty(), y))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)); }
+    if json {
+        let objs: Vec<_> = data.iter().map(|r| serde_json::Value::Object(cols.iter().zip(r).map(|(c, v)| (c.to_string(), v.clone().into())).collect())).collect();
+        println!("{}", serde_json::to_string_pretty(&objs).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
     let mut rows = vec![cols.iter().map(|c| c.to_uppercase()).collect::<Vec<_>>()];
     let mut prev: Option<Vec<String>> = None;
     for mut r in data {

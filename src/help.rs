@@ -126,7 +126,7 @@ Volumes are copied with `alpine` (docker run), so both hosts need docker and tha
 Coolify's containers stay stopped (not removed): to roll back, `docker compose down` here, delete
 stackrig-<stack>.yaml in Coolify's Traefik dir, `docker start` the containers. Afterwards disable the app in Coolify,
 or a redeploy there starts it again. Services: volumes are expected as `<uuid>_<key>`.",
-        "ls" => "strig ls [<stack>...] [--host <host>...] [--show <columns>]
+        "ls" => "strig ls [<stack>...] [--host <host>...] [--show <columns>] [--json]
 
 Read-only. Run in the homelab repo (or set STRIG_HOME). Git is the target state: host_vars/<host>/stacks.yml,
 stacks/<name>/{compose.yml,meta.yml}, inventory.yml (ssh target = ansible_user@ansible_host, key-based).
@@ -139,6 +139,9 @@ Lists per stack: host, running/all containers, services (name, image, tag), doma
                    `auth` is yes/no per domain (meta.yml `auth` / `auth_domains`).
                    With --show, rows are sorted by these columns in this order (empty last); by default stacks by name, services in compose order. Only `state` needs SSH; without it no host is contacted.
                    E.g. `--show domains,stack,host,auth` lists all domains.
+
+    --json         Print a JSON array of objects (keys = the shown columns, one object per row, every cell filled, same order and
+                   filters). Empty cells are empty strings; `state` is `?` if the host is unreachable.
 
 Stacks are OR-ed, hosts are OR-ed, both together AND-ed. Any unknown stack/host (or a stack not on the given
 hosts) is an error: exit 1, nothing printed. Hosts that are not reachable over SSH are skipped with a warning.",

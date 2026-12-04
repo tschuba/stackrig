@@ -35,7 +35,8 @@ pub(crate) enum EnvAction { View, Edit }
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
     /// List homelab stacks
-    Ls { stacks: Vec<String>, #[arg(long = "host")] hosts: Vec<String>, #[arg(long, value_delimiter = ',')] show: Option<Vec<String>> },
+    Ls { stacks: Vec<String>, #[arg(long = "host")] hosts: Vec<String>, #[arg(long, value_delimiter = ',')] show: Option<Vec<String>>, /// Print a JSON array of objects (one per row, every cell filled)
+        #[arg(long)] json: bool },
     /// Compare Git with the hosts
     Drift,
     /// View or edit the vault-encrypted .env of a stack

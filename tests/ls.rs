@@ -69,3 +69,15 @@ fn show_without_state_does_not_call_ssh() {
     fs::write(e.root.join("bin/ssh"), "#!/bin/sh\nexit 1\n").unwrap();
     assert_eq!(words(&e.ls(&["--show", "stack"])).len(), 3);
 }
+
+#[test]
+fn json_has_every_cell_filled_and_the_shown_keys() {
+    let e = Env::new("json");
+    let o = Command::new(env!("CARGO_BIN_EXE_strig")).args(["ls", "--json", "--show", "stack,service,tag"]).env("STRIG_HOME", &e.root).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let rows = v.as_array().unwrap();
+    assert!(rows.len() >= 2);
+    // `stack` repeats on every row (the table view blanks repeats)
+    assert!(rows.iter().all(|r| r.as_object().unwrap().len() == 3 && r["stack"].as_str().is_some_and(|s| !s.is_empty())), "{v}");
+}
