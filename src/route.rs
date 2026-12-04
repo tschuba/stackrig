@@ -45,11 +45,11 @@ fn derive_upstream(to: &str) -> Result<String, String> {
 }
 
 fn derive_dest(from: &str) -> Result<String, String> {
-    let q = |f: &str| run_on(from, &format!("sudo -n docker inspect coolify-proxy --format '{f}'")).map_err(|e| format!("{e} (is --from the Coolify host?)"));
+    let q = |f: &str| run_on(from, &format!("sudo -n docker inspect coolify-proxy --format '{f}'")).map_err(|e| format!("{e} (is --coolify-host the Coolify host?)"));
     host_dir(&q("{{json .Mounts}}")?, &q("{{json .Config.Cmd}}")?).ok_or("no file-provider directory in coolify-proxy, use --dest".into())
 }
 
-/// `route`: builds the config for `stack`, prints it (`--dry-run`) or writes `<dest>/stackrig-<stack>.yaml` on `--from`.
+/// `route`: builds the config for `stack`, prints it (`--dry-run`) or writes `<dest>/stackrig-<stack>.yaml` on `--coolify-host`.
 pub(crate) fn route(stack: &str, domains: &[String], o: &RouteOpts) -> Result<(), String> {
     let (from, to) = (o.from.as_deref().unwrap_or("local"), o.to.as_deref().unwrap_or("local"));
     let upstream = match &o.upstream { Some(u) => u.clone(), None => derive_upstream(to)? };

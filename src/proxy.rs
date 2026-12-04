@@ -42,7 +42,7 @@ networks:
 "))
 }
 
-/// `proxy up|down [--to <host>] [--trust <ip>] [--port N] [--dry-run]`; `--to` defaults to `local`.
+/// `proxy up|down [--host <host>] [--trust <ip>] [--port N] [--dry-run]`; `--host` defaults to `local`.
 /// `up`: create network `proxy` and start the inner Traefik on `to`; `down`: remove it.
 pub(crate) fn proxy(up: Option<(&str, u16)>, to: &str, dry: bool) -> Result<(), String> {
     let Some((trust, port)) = up else { run_on(to, &format!("docker rm -f {NAME}"))?; eprintln!("`{NAME}` removed on {to}"); return Ok(()) };

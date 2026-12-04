@@ -94,7 +94,7 @@ pub(crate) enum Coolify {
     /// Move one Coolify service/application here in one go
     Move {
         name: String, target_dir: String,
-        #[arg(long, default_value = "local")] from: String,
+        #[arg(long = "coolify-host", default_value = "local")] from: String,
         #[arg(long)] stop: bool,
         #[arg(long)] trust: Option<String>,
         #[arg(long)] dry_run: bool,
@@ -119,15 +119,15 @@ pub(crate) enum Proxy {
     Up {
         #[arg(long)] trust: String,
         #[arg(long, default_value_t = 8080)] port: u16,
-        #[arg(long, default_value = "local")] to: String,
+        #[arg(long = "host", default_value = "local")] to: String,
         #[arg(long)] dry_run: bool,
     },
-    Down { #[arg(long, default_value = "local")] to: String },
+    Down { #[arg(long = "host", default_value = "local")] to: String },
     /// Make Coolify's Traefik forward a stack's domains to the stack host
     Route {
         dir: String,
-        #[arg(long)] from: Option<String>,
-        #[arg(long)] to: Option<String>,
+        #[arg(long = "coolify-host")] from: Option<String>,
+        #[arg(long = "host")] to: Option<String>,
         #[arg(long)] upstream: Option<String>,
         #[arg(long)] dest: Option<String>,
         #[arg(long)] resolver: Option<String>,

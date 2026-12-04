@@ -70,6 +70,7 @@ fn coolify_namespace_and_moved_commands() {
     assert_eq!(out(&strig(&["help", "coolify", "proxy", "route"])), out(&strig(&["coolify", "proxy", "route", "--help"])));
     assert!(out(&strig(&["coolify", "proxy", "route", "--help"])).starts_with("strig coolify proxy route"));
     assert_eq!(strig(&["coolify", "bogus"]).status.code(), Some(2));
+    for a in [["coolify", "proxy", "down", "--to"], ["coolify", "move", "n", "--from"]] { assert_eq!(strig(&a).status.code(), Some(2), "{a:?}"); }
 }
 
 #[test]

@@ -57,32 +57,32 @@ Renders <dir> into docker-compose.generated.yml and runs `docker compose up -d` 
 --env-file .env (if present) and .env.generated.
 Extra arguments replace the default `-d` and are passed to `docker compose up`.
 Refused if <dir>/.lock exists.",
-        "proxy" => "strig coolify proxy up --trust <ip> [--port 8080] [--to <host>] [--dry-run]
-strig coolify proxy down [--to <host>]
+        "proxy" => "strig coolify proxy up --trust <ip> [--port 8080] [--host <host>] [--dry-run]
+strig coolify proxy down [--host <host>]
 
 up    Creates network `proxy` if missing and starts the inner Traefik `stackrig-proxy` (label stackrig.proxy=true)
       that routes the stacks by their labels on plain http, published on --port (default 8080). Run it again to update it.
 down  Removes the container.
 
     --trust <ip>  Address Coolify's Traefik connects from (seen by the inner one); only it may set X-Forwarded-*. Required.
-    --to <host>   Stack host (user@host over ssh, or `local`, default). Needs docker there.
+    --host <host> Stack host (user@host over ssh, or `local`, default). Needs docker there.
     --dry-run     Print the compose file only
 
 While a container with that label exists (running or not), `render`/`up` emit plain http labels (no TLS, no redirect)
 because Coolify's Traefik terminates TLS. STRIG_BEHIND_PROXY=1|0 forces the mode. Then: `strig coolify proxy route`.",
-        "route" => "strig coolify proxy route <dir> [--from <host>] [--to <host>] [--upstream <url>] [--dest <path>] [--resolver <name>] [--dry-run]
+        "route" => "strig coolify proxy route <dir> [--coolify-host <host>] [--host <host>] [--upstream <url>] [--dest <path>] [--resolver <name>] [--dry-run]
 
 Makes Coolify's Traefik forward the domains of the stack in <dir> to a stack host, by writing
 <dest>/stackrig-<stack>.yaml (one file per stack, entryPoint https, certResolver letsencrypt) on the Coolify host.
 Coolify's Traefik reloads it by itself. Use together with STRIG_BEHIND_PROXY=1 and an inner Traefik (see README).
 
     <dir>        Stack directory here (compose file; the domains come from its SERVICE_URL/FQDN)
-    --from <h>   Coolify host (user@host over ssh, or `local`, default): the file is written THERE (`sudo -n tee`);
+    --coolify-host <h>  Coolify host (user@host over ssh, or `local`, default): the file is written THERE (`sudo -n tee`);
                  the directory is read from the coolify-proxy container
-    --to <h>     Stack host (default `local`): the inner Traefik is the container with label stackrig.proxy=true,
+    --host <h>   Stack host (default `local`): the inner Traefik is the container with label stackrig.proxy=true,
                  its published port and this host's address (Linux `ip`) become the upstream
-    --upstream   Use this URL (e.g. http://192.168.178.50:8080) instead of looking it up on --to
-    --dest       Use this directory on --from instead of the one coolify-proxy reads
+    --upstream   Use this URL (e.g. http://192.168.178.50:8080) instead of looking it up on --host
+    --dest       Use this directory on --coolify-host instead of the one coolify-proxy reads
     --resolver   certResolver name (default letsencrypt)
     --dry-run    Print the config, write nothing
 
@@ -110,12 +110,12 @@ Exit code 1 if errors remain (warnings do not count).",
     --dry-run   Run the real code on a throw-away copy; nothing below <target-dir> changes
 
 Exit code 1 on errors (and for --secrets when stacks need attention).",
-        "coolify-move" => "strig coolify move <name> <target-dir> [--from <host|local>] [--stop] [--trust <ip>] [--dry-run]
+        "coolify-move" => "strig coolify move <name> <target-dir> [--coolify-host <host|local>] [--stop] [--trust <ip>] [--dry-run]
 
 Runs on the stack host (here). Steps: stop the Coolify containers (--stop), start the inner Traefik if missing (--trust),
 import into <target-dir>/<name> (+ --secrets for services), copy named volumes into <stack>_<volume>, `up`, `route` into Coolify's Traefik.
 
-    --from <h>    Coolify host (user@host, or `local` = Coolify runs on this machine, default). Needed if Coolify is elsewhere.
+    --coolify-host <h>  Coolify host (user@host, or `local` = Coolify runs on this machine, default). Needed if Coolify is elsewhere.
     --stop        Stop the running Coolify containers; without it a still-running service/application aborts the move
     --trust <ip>  Needed only if no inner Traefik exists yet (see `strig help proxy`)
     --dry-run     Print the plan, change nothing (still reads from the Coolify host)

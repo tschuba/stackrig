@@ -8,7 +8,7 @@ fn on(host: &str, cmd: &str) -> String { if host == "local" { cmd.into() } else 
 
 /// `move coolify <name> <dir> ...`: stop, import, import --secrets, copy volumes, up, route. See `strig help move`.
 pub(crate) fn move_coolify(name: &str, target: &str, from: &str, stop: bool, trust: Option<&str>, dry: bool) -> Result<(), String> {
-    if !safe(from) { return Err(format!("bad --from {from}")); }
+    if !safe(from) { return Err(format!("bad --coolify-host {from}")); }
     let (apps, services) = (coolify_apps(from)?, coolify_services(from)?);
     let (uuid, is_app) = match (apps.iter().find(|(_, n)| n == name), services.iter().find(|(_, n)| n == name)) {
         (Some((u, _)), _) => (u.clone(), true),
