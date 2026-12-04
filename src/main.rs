@@ -13,6 +13,8 @@ mod render;
 mod route;
 mod secrets;
 mod update;
+#[cfg(feature = "tui")]
+mod tui;
 
 use crate::{cli::{Cmd::*, Coolify as Co, Proxy as Px}, coolify::*, doctor::*, help::*, mv::*, proxy::*, render::*, route::*};
 
@@ -35,6 +37,11 @@ fn render_dir(dir: &str, proxied: bool) -> (String, Vec<String>, std::path::Path
 fn main() {
     use std::process::{exit, Command};
     let mut a: Vec<String> = std::env::args().collect();
+    #[cfg(feature = "tui")]
+    {
+        use std::io::IsTerminal;
+        if a.len() == 1 && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() { match tui::run() { Ok(()) => exit(0), Err(e) => die(e, 1) } }
+    }
     // help is hand-written: map `coolify <sub> --help` and `help coolify <sub>` to the per-command topics
     let key = |c: &[String]| match c { [m, ..] if m == "move" => "coolify-move", [p, r, ..] if p == "proxy" && r == "route" => "route", [c, ..] => c, [] => "" }.to_string();
     if a.get(1).map(String::as_str) == Some("help") && a.get(2).map(String::as_str) == Some("coolify") && a.len() > 3 { a.remove(2); let k = key(&a[2..]); a.truncate(2); a.push(k); }

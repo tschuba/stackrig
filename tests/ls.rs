@@ -16,7 +16,7 @@ impl Env {
         fs::write(root.join("stacks/a/meta.yml"), "domains: [a.org]\n").unwrap();
         let ssh = root.join("bin/ssh");
         // a: 2 of 2 running, b: 10 of 10 running
-        fs::write(&ssh, format!("#!/bin/sh\n{}", "for i in 1 2; do echo 'a running'; done\nfor i in 1 2 3 4 5 6 7 8 9 10; do echo 'b running'; done\n")).unwrap();
+        fs::write(&ssh, format!("#!/bin/sh\n{}", "for i in 1 2; do echo 'a|svc|running'; done\nfor i in 1 2 3 4 5 6 7 8 9 10; do echo 'b|svc|running'; done\n")).unwrap();
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
         Env { root }
     }
