@@ -28,25 +28,28 @@ pub(crate) fn docker(args: &[&str]) -> Option<String> {
     std::process::Command::new("docker").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// Host checks. With `fix`, creates the missing network `proxy`. Returns the number of problems left.
-pub(crate) fn doctor_host(fix: bool) -> usize {
-    let mut failed = 0;
-    let mut check = |ok: bool, msg: String| { println!("{} {msg}", if ok { "OK      " } else { "ERROR   " }); if !ok { failed += 1; } };
+/// One result line: level (OK, ERROR, WARNING, FIXED) and text.
+pub(crate) type Line = (&'static str, String);
+
+/// Host checks. With `fix`, creates the missing network `proxy`.
+pub(crate) fn doctor_host(fix: bool) -> Vec<Line> {
+    let mut out = vec![];
+    let mut check = |ok: bool, msg: String| out.push((if ok { "OK" } else { "ERROR" }, msg));
     check(docker(&["info", "--format", "{{.ServerVersion}}"]).is_some(), "Docker reachable (docker info)".into());
     let compose = docker(&["compose", "version", "--short"]);
     check(compose.is_some(), format!("Docker Compose present{}", compose.map(|v| format!(" ({v})")).unwrap_or_default()));
     let net = ["network", "inspect", "proxy", "--format", "{{range .Containers}}{{.Name}} {{end}}"];
     match docker(&net) {
         Some(c) => check(true, format!("network `proxy` exists, containers in it: {}", if c.is_empty() { "none".into() } else { c })),
-        None if fix && docker(&["network", "create", "proxy"]).is_some() => println!("FIXED    network `proxy` created"),
+        None if fix && docker(&["network", "create", "proxy"]).is_some() => out.push(("FIXED", "network `proxy` created".into())),
         None => check(false, "network `proxy` is missing (`doctor --fix` or `docker network create proxy`)".into()),
     }
-    failed
+    out
 }
 
 /// Checks one stack dir without touching it: renders a temp copy and compares. With `fix`, sets `.env*` to mode 600.
-/// Prints `OK name` or one line per problem; returns the number of errors (warnings do not count).
-pub(crate) fn doctor_stack(dir: &std::path::Path, fix: bool) -> usize {
+/// Returns `OK name` or one `name: problem` line per problem.
+pub(crate) fn doctor_stack(dir: &std::path::Path, fix: bool) -> Vec<Line> {
     use std::os::unix::fs::PermissionsExt;
     let name = dir.file_name().unwrap().to_string_lossy().to_lowercase();
     let mut issues: Vec<(&str, String)> = vec![];
@@ -81,24 +84,31 @@ pub(crate) fn doctor_stack(dir: &std::path::Path, fix: bool) -> usize {
         if fix && std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o600)).is_ok() { issues.push(("FIXED", format!("{f} set to mode 600"))); }
         else { issues.push(("ERROR", format!("{f} is readable by others (`doctor fix` sets mode 600)"))); }
     }
-    if issues.is_empty() { println!("OK       {name}"); }
-    for (l, m) in &issues { println!("{l:<8} {name}: {m}"); }
-    issues.iter().filter(|(l, _)| *l == "ERROR").count()
+    if issues.is_empty() { return vec![("OK", name)]; }
+    issues.into_iter().map(|(l, m)| (l, format!("{name}: {m}"))).collect()
 }
 
-/// `doctor [--fix] [<dir> | --all <root>]`: host checks, plus stack checks if a dir is given. Exit code 1 if errors remain.
-pub(crate) fn doctor(fix: bool, all: Option<&str>, dir: Option<&str>) -> i32 {
+/// Host checks, plus stack checks if a dir is given (`all`: every subdir of it).
+pub(crate) fn check_all(fix: bool, all: Option<&str>, dir: Option<&str>) -> Result<Vec<Line>, String> {
     let (d, all) = (all.or(dir), all.is_some());
-    let mut failed = doctor_host(fix);
+    let mut out = doctor_host(fix);
     if let Some(d) = d {
         let root = std::path::Path::new(d);
         let mut dirs: Vec<std::path::PathBuf> = if all {
-            match std::fs::read_dir(root) { Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect(), Err(e) => { eprintln!("{d}: {e}"); return 1 } }
-        } else { vec![root.canonicalize().unwrap_or_else(|e| { eprintln!("{d}: {e}"); std::process::exit(1) })] };
+            std::fs::read_dir(root).map_err(|e| format!("{d}: {e}"))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect()
+        } else { vec![root.canonicalize().map_err(|e| format!("{d}: {e}"))?] };
         dirs.sort();
-        failed += dirs.iter().map(|p| doctor_stack(p, fix)).sum::<usize>();
+        for p in dirs { out.extend(doctor_stack(&p, fix)); }
     }
-    (failed > 0) as i32
+    Ok(out)
+}
+
+/// `doctor [--fix] [<dir> | --all <root>]`: prints `check_all`. Exit code 1 if errors remain.
+pub(crate) fn doctor(fix: bool, all: Option<&str>, dir: Option<&str>) -> i32 {
+    match check_all(fix, all, dir) {
+        Ok(lines) => { for (l, m) in &lines { println!("{l:<8} {m}"); } lines.iter().any(|(l, _)| *l == "ERROR") as i32 }
+        Err(e) => { eprintln!("{e}"); 1 }
+    }
 }
 
 #[cfg(test)]
