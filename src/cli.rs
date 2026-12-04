@@ -38,7 +38,10 @@ pub(crate) enum Cmd {
     Ls { stacks: Vec<String>, #[arg(long = "host")] hosts: Vec<String>, #[arg(long, value_delimiter = ',')] show: Option<Vec<String>>, /// Print a JSON array of objects (one per row, every cell filled)
         #[arg(long)] json: bool },
     /// Compare Git with the hosts
-    Drift,
+    Drift {
+        /// Print a JSON array of findings ({host, stack, kind}); `[]` = no drift
+        #[arg(long)] json: bool,
+    },
     /// View or edit the vault-encrypted .env of a stack
     Env { action: EnvAction, stack: String },
     /// Create a homelab stack

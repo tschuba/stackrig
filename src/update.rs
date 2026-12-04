@@ -317,6 +317,8 @@ pub(crate) struct OutdatedArgs {
     #[arg(long, conflicts_with = "deployed")] full: bool,
     #[arg(long)] deployed: bool,
     #[arg(long)] major: bool,
+    /// Print a JSON array ({stack, service, image, kind, note}) instead of the table and summary
+    #[arg(long)] json: bool,
 }
 
 /// `strig pin`: pin `latest`/untagged images to a digest.
@@ -326,7 +328,7 @@ pub(crate) struct PinArgs {
     #[command(flatten)] git: Git,
 }
 
-struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, dep: bool, outdated: bool, deployed: bool, major: bool, yes: bool, name: Option<String>, single: Option<String>, single_on: bool, branch: bool, pr: bool, push: bool, commit: bool }
+struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, dep: bool, outdated: bool, deployed: bool, major: bool, yes: bool, name: Option<String>, single: Option<String>, single_on: bool, branch: bool, pr: bool, push: bool, commit: bool, json: bool }
 
 impl Opts {
     fn new(sel: Sel, git: Git, mode: Mode) -> Result<Opts, i32> {
@@ -342,7 +344,7 @@ impl Opts {
         let commit = git.commit || branch || single_on;
         if single_on && name.is_some() { return Err("--single-branch needs --all (for one stack use --branch)".into()); }
         if push && !branch && !single_on { return Err(format!("--push/--pr need --branch or --single-branch, e.g. strig {} {}{}", if mode == Mode::Pin { "pin" } else { "update" }, name.as_deref().map_or("--all --single-branch".into(), |n| format!("--branch {n}")), if pr { " --pr" } else { " --push" })); }
-        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, dep: false, outdated: false, deployed: false, major: false, yes: false, name, single, single_on, branch, pr, push, commit })
+        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, dep: false, outdated: false, deployed: false, major: false, yes: false, name, single, single_on, branch, pr, push, commit, json: false })
     }
 }
 
@@ -364,13 +366,13 @@ pub(crate) fn update(a: UpdateArgs) -> Result<i32, String> {
 
 pub(crate) fn outdated(a: OutdatedArgs) -> Result<i32, String> {
     let git = Git { commit: false, branch: false, single_branch: None, push: false, pr: false };
-    match Opts::new(a.sel, git, Mode::Check) { Ok(o) => run(Opts { outdated: !a.full, deployed: a.deployed, major: a.major, ..o }), Err(c) => Ok(c) }
+    match Opts::new(a.sel, git, Mode::Check) { Ok(o) => run(Opts { outdated: !a.full, deployed: a.deployed, major: a.major, json: a.json, ..o }), Err(c) => Ok(c) }
 }
 
 pub(crate) fn pin(a: PinArgs) -> Result<i32, String> { Opts::new(a.sel, a.git, Mode::Pin).map_or_else(Ok, run) }
 
 fn run(o: Opts) -> Result<i32, String> {
-    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit } = o;
+    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit, json } = o;
     let name = name.as_deref();
     let root = ops::root();
     let (stacks, ssh) = ops::load(&root)?;
@@ -402,6 +404,7 @@ fn run(o: Opts) -> Result<i32, String> {
             map_images(&t, |sv, i| { if want0(&s.name, sv) { gw = gw.max(sv.len() + 1); gwi = gwi.max(i.len()); } None });
         }
     }
+    let mut rows: Vec<Value> = vec![];
     let mut on_shared = false; // the shared branch is created lazily, at the first stack with changes
     for s in targets {
         let want = |sv: &str| want0(&s.name, sv);
@@ -421,8 +424,8 @@ fn run(o: Opts) -> Result<i32, String> {
         let new = map_images(&text, |sv, img| {
             if quit || !want(sv) { return None; }
             let who = format!("{:14} {sv:w$}", s.name);
-            if !header && !outdated { header = true; println!("{:14} {:w$} {:wi$}  CHANGE", "STACK", "SERVICE", "IMAGE"); }
-            let mut skip = |why: &str| { if outdated { n_skp += 1; return; } let m = format!("{who} {img:wi$}  skipped ({why})"); if inter { eprintln!("{m}"); } else { println!("{m}"); } };
+            if !header && !outdated && !json { header = true; println!("{:14} {:w$} {:wi$}  CHANGE", "STACK", "SERVICE", "IMAGE"); }
+            let mut skip = |why: &str| { if outdated { n_skp += 1; return; } if json { rows.push(serde_json::json!({"stack": s.name, "service": sv, "image": img, "kind": "skipped", "note": why})); return; } let m = format!("{who} {img:wi$}  skipped ({why})"); if inter { eprintln!("{m}"); } else { println!("{m}"); } };
             // `repo:${VAR}`: the version lives in the stack's .env (default as fallback), so that is what is checked and changed
             let var = split_var(img);
             if var.is_none() && img.contains('$') { skip("variable"); return None; }
@@ -455,12 +458,12 @@ fn run(o: Opts) -> Result<i32, String> {
                         Err(e) if e.contains("No such image") || e.contains("No such object") => Some(format!("{what}, not pulled on host -> registry {reg}")),
                         Err(e) => { eprintln!("{who} {img}  error: {}", e.lines().last().unwrap_or("")); errs += 1; None }
                     };
-                    if let Some(m) = msg { n_upd += 1; if !header { header = true; println!("{:14} {:w$} {:wi$}  CHANGE", "STACK", "SERVICE", "IMAGE"); } println!("{who} {img:wi$}  {m}"); }
+                    if let Some(m) = msg { n_upd += 1; if json { rows.push(serde_json::json!({"stack": s.name, "service": sv, "image": img, "kind": "update", "note": m})); } else { if !header { header = true; println!("{:14} {:w$} {:wi$}  CHANGE", "STACK", "SERVICE", "IMAGE"); } println!("{who} {img:wi$}  {m}"); } }
                     None
                 }
                 Ok((_, _, k)) if outdated && k != Kind::Upd => { if k == Kind::Latest { n_lat += 1; } else if k == Kind::Major { n_maj += 1; } None }
                 Ok((n, note, k)) if inter => { if k == Kind::Upd { n_upd += 1; } match choose(&who, img, n.as_deref(), &note) { Ok(c) => { if c.is_some() { notes.push(format!("- {sv}: {note}")); } fin(c) } Err(()) => { quit = true; None } } },
-                Ok((n, note, k)) => { if note.contains("major available") { n_hint += 1; } if k == Kind::Upd { n_upd += 1; } else if k == Kind::Latest { n_lat += 1; } else if k == Kind::Major { n_maj += 1; } if !header { header = true; println!("{:14} {:w$} {:wi$}  CHANGE", "STACK", "SERVICE", "IMAGE"); } println!("{who} {img:wi$}  {note}"); if n.is_some() { notes.push(format!("- {sv}: {note}")); } fin(n) }
+                Ok((n, note, k)) => { if note.contains("major available") { n_hint += 1; } if k == Kind::Upd { n_upd += 1; } else if k == Kind::Latest { n_lat += 1; } else if k == Kind::Major { n_maj += 1; } if json { rows.push(serde_json::json!({"stack": s.name, "service": sv, "image": img, "kind": match k { Kind::Upd => "update", Kind::Latest => "latest", Kind::Major => "major", Kind::Same => "current" }, "note": note})); } else { if !header { header = true; println!("{:14} {:w$} {:wi$}  CHANGE", "STACK", "SERVICE", "IMAGE"); } println!("{who} {img:wi$}  {note}"); } if n.is_some() { notes.push(format!("- {sv}: {note}")); } fin(n) }
                 Err(e) => { eprintln!("{who} {img}  error: {e}"); errs += 1; None }
             }
         });
@@ -551,6 +554,7 @@ fn run(o: Opts) -> Result<i32, String> {
         }
         crate::gitops::git(&root, &["switch", d])?;
     }
+    if json { println!("{}", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?); return Ok(if rc == 0 && n_upd > 0 { 3 } else { rc }); }
     let mut extra = vec![];
     if n_maj > 0 { extra.push(format!("{n_maj} with major update (use --major)")); }
     if n_lat > 0 { extra.push(format!("{n_lat} on latest, not comparable")); }

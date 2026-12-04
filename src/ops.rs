@@ -145,10 +145,10 @@ pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>, 
 }
 
 /// Git vs hosts: missing (in Git, no containers), extra (containers, not in Git), differs (deployed compose.yml != Git). Returns the number of findings.
-pub(crate) fn drift() -> Result<usize, String> {
+pub(crate) fn drift(json: bool) -> Result<usize, String> {
     let r = root();
     let (stacks, ssh) = load(&r)?;
-    let mut n = 0;
+    let mut found: Vec<(String, String, &str, &str)> = vec![]; // host, stack, kind, text
     for (h, t) in &ssh {
         let live = match running(t) { Ok(l) => l, Err(e) => { eprintln!("warning: {h}: skipped: {}", e.lines().last().unwrap_or("")); continue } };
         let want: Vec<&Stack> = stacks.iter().filter(|s| &s.host == h).collect();
@@ -158,15 +158,21 @@ pub(crate) fn drift() -> Result<usize, String> {
         for s in &want {
             let local = run_on("local", &format!("shasum -a 256 '{}'", r.join("stacks").join(&s.name).join("compose.yml").display()))
                 .ok().and_then(|o| o.split_whitespace().next().map(String::from));
-            let msg = if !live.contains_key(&s.name) { Some("missing (in Git, no containers)") }
-                else if local.is_some() && rem.get(s.name.as_str()).map(|x| Some(*x) != local.as_deref()) != Some(false) { Some("differs (deployed compose.yml != Git)") }
+            let msg = if !live.contains_key(&s.name) { Some(("missing", "missing (in Git, no containers)")) }
+                else if local.is_some() && rem.get(s.name.as_str()).map(|x| Some(*x) != local.as_deref()) != Some(false) { Some(("differs", "differs (deployed compose.yml != Git)")) }
                 else { None };
-            if let Some(m) = msg { println!("{h}: {}: {m}", s.name); n += 1; }
+            if let Some((k, m)) = msg { found.push((h.clone(), s.name.clone(), k, m)); }
         }
-        for p in live.keys().filter(|p| !want.iter().any(|s| &s.name == *p)) { println!("{h}: {p}: extra (running, not in Git)"); n += 1; }
+        for p in live.keys().filter(|p| !want.iter().any(|s| &s.name == *p)) { found.push((h.clone(), p.clone(), "extra", "extra (running, not in Git)")); }
     }
-    if n == 0 { println!("no drift"); }
-    Ok(n)
+    if json {
+        let v: Vec<_> = found.iter().map(|(h, s, k, _)| serde_json::json!({"host": h, "stack": s, "kind": k})).collect();
+        println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+    } else {
+        for (h, s, _, m) in &found { println!("{h}: {s}: {m}"); }
+        if found.is_empty() { println!("no drift"); }
+    }
+    Ok(found.len())
 }
 
 /// `strig deploy <stack>|--host <host> [ansible-playbook flags]`: the only deploy path stays Ansible.

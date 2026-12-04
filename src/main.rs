@@ -53,7 +53,7 @@ fn main() {
     if !known { eprintln!("{HELP}"); exit(2) }
     let r: Result<i32, String> = match <cli::Cli as clap::Parser>::try_parse_from(&a).unwrap_or_else(|e| e.exit()).cmd {
         Ls { stacks, hosts, show, json } => ops::ls(&stacks, &hosts, show, json).map(|_| 0),
-        Drift => ops::drift().map(|n| (n > 0) as i32),
+        Drift { json } => ops::drift(json).map(|n| (n > 0) as i32),
         Env { action, stack } => newstack::env(if matches!(action, cli::EnvAction::View) { "view" } else { "edit" }, &stack).map(|_| 0),
         Completions { shell } => {
             use clap::CommandFactory;

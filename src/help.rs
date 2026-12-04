@@ -145,7 +145,7 @@ Lists per stack: host, running/all containers, services (name, image, tag), doma
 
 Stacks are OR-ed, hosts are OR-ed, both together AND-ed. Any unknown stack/host (or a stack not on the given
 hosts) is an error: exit 1, nothing printed. Hosts that are not reachable over SSH are skipped with a warning.",
-        "drift" => "strig drift
+        "drift" => "strig drift [--json]
 
 Read-only. Run in the homelab repo (or set STRIG_HOME). Git is the target state: host_vars/<host>/stacks.yml,
 stacks/<name>/compose.yml, inventory.yml (ssh target = ansible_user@ansible_host, key-based).
@@ -155,6 +155,7 @@ Compares Git with what runs on each host; prints one line per finding, or `no dr
     extra     stack is running on the host but not in Git
     differs   ~/homelab/stacks/<n>/compose.yml on the host is missing or != compose.yml in Git (only compose.yml is compared)
 
+--json prints an array of {host, stack, kind} (kind: missing|differs|extra; `[]` = no drift).
 Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a warning.",
         "update" => "strig update [select] [git] [--deploy] [-i] [--major] <stack> | --all      (exactly one stack or --all)
 
@@ -193,7 +194,7 @@ DETAILS
     To only look: `strig outdated`. To pin digests: `strig pin`.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",
-        "outdated" => "strig outdated [--full] [--deployed] [--major] [--include <p>] [--exclude <p>] <stack> | --all
+        "outdated" => "strig outdated [--full] [--deployed] [--json] [--major] [--include <p>] [--exclude <p>] <stack> | --all
 
 Read-only: shows newer tags (and the registry digest of `latest`); writes nothing. Exit 3 if updates are available, 0 if none, 1 on errors.
 By default only services with an update are listed; `latest` and major-only services are counted in the summary line.
@@ -201,6 +202,7 @@ By default only services with an update are listed; `latest` and major-only serv
     --deployed         Compare `latest`/pinned digests with the digest pulled on the host (ssh, docker image inspect);
                        a different digest counts as an update.
     --major            Also take major jumps (see `strig help update`).
+    --json             Print a JSON array of {stack, service, image, kind, note} (kind: update|latest|major|current) instead of the table.
     --include/--exclude  Select services, as for `strig update`.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",

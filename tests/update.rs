@@ -328,3 +328,12 @@ fn outdated_never_writes_and_rejects_write_flags() {
     assert_eq!(e.run(&["update", "--pin", "a"], "").status.code(), Some(2));
     assert_eq!(e.run(&["update", "--check", "a"], "").status.code(), Some(2));
 }
+
+#[test]
+fn outdated_json_is_an_array_and_keeps_exit_3() {
+    let e = Env::new("json");
+    let o = e.run(&["outdated", "--json", "a"], "");
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v.as_array().unwrap().iter().any(|r| r["service"] == "x" && r["kind"] == "update" && r["stack"] == "a"), "{v}");
+}
