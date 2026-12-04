@@ -1,3 +1,4 @@
+mod cli;
 mod coolify;
 mod doctor;
 mod domain;
@@ -46,6 +47,20 @@ fn main() {
         only = v.split(',').filter(|n| !n.is_empty()).map(String::from).collect();
         a.drain(i..=i + 1);
     }
+    if a.get(1).is_some_and(|c| cli::CMDS.contains(&c.as_str())) {
+        use cli::Cmd::*;
+        let r = match <cli::Cli as clap::Parser>::try_parse_from(&a).unwrap_or_else(|e| e.exit()).cmd {
+            Ls { stacks, hosts, show } => ops::ls(&stacks, &hosts, show).map(|_| 0),
+            New { name, host, auth, c } => newstack::new(&name, &host, auth, &c).map(|_| 0),
+            Add { stack, service, c } => newstack::add(&stack, &service, &c).map(|_| 0),
+            Domain { op, stack, domain, dry_run } => domain::domain(matches!(op, cli::DomainOp::Add), &stack, &domain, dry_run).map(|_| 0),
+            Mv { stack, to, dry_run } => mvstack::mv(&stack, &to, dry_run).map(|_| 0),
+            Drift => ops::drift().map(|n| (n > 0) as i32),
+            Env { action, stack } => newstack::env(if matches!(action, cli::EnvAction::View) { "view" } else { "edit" }, &stack).map(|_| 0),
+            Deploy { host, stack, pull, remove_orphans, ansible } => ops::deploy(stack.as_deref(), host.as_deref(), pull, remove_orphans, &ansible),
+        };
+        exit(r.unwrap_or_else(|e| { eprintln!("error: {e}"); 1 }));
+    }
     let ro = if a.get(1).map(String::as_str) == Some("route") {
         RouteOpts { from: take_opt(&mut a, "--from"), to: take_opt(&mut a, "--to"), upstream: take_opt(&mut a, "--upstream"),
             dest: take_opt(&mut a, "--dest"), resolver: take_opt(&mut a, "--resolver"), dry }
@@ -66,15 +81,7 @@ fn main() {
         match move_coolify(n, d, from.as_deref().unwrap_or("local"), stop, trust.as_deref(), dry) { Ok(()) => exit(0), Err(e) => { eprintln!("error: {e}"); exit(1) } }
     }
     match a.get(1).map(String::as_str) {
-        Some("ls") => exit(ops::ls(&a[2..]).map_or_else(|e| { eprintln!("error: {e}"); 1 }, |_| 0)),
-        Some("drift") => exit(ops::drift().map_or_else(|e| { eprintln!("error: {e}"); 2 }, |n| (n > 0) as i32)),
         Some("update") => exit(update::update(&a[2..]).unwrap_or_else(|e| { eprintln!("error: {e}"); 2 })),
-        Some("mv" | "move") => exit(mvstack::mv(&a[2..], dry).map_or_else(|e| { eprintln!("error: {e}"); 2 }, |_| 0)),
-        Some("new") => exit(newstack::new(&a[2..], dry).map_or_else(|e| { eprintln!("error: {e}"); 2 }, |_| 0)),
-        Some("add") => exit(newstack::add(&a[2..], dry).map_or_else(|e| { eprintln!("error: {e}"); 2 }, |_| 0)),
-        Some("env") => exit(newstack::env(&a[2..]).map_or_else(|e| { eprintln!("error: {e}"); 2 }, |_| 0)),
-        Some("domain") => exit(domain::domain(&a[2..], dry).map_or_else(|e| { eprintln!("error: {e}"); 2 }, |_| 0)),
-        Some("deploy") => exit(ops::deploy(&a[2..]).unwrap_or_else(|e| { eprintln!("error: {e}"); 2 })),
         _ => {}
     }
     if a.get(1).map(String::as_str) == Some("doctor") { exit(doctor(&a[2..])); }

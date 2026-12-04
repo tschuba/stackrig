@@ -29,15 +29,13 @@ pub(crate) fn set_meta(text: &str, h: &str, add: bool) -> Result<String, String>
     Ok(lines.join("\n") + "\n")
 }
 
-pub(crate) fn domain(a: &[String], dry: bool) -> Result<(), String> {
-    let usage = || "usage: strig domain add|rm <stack> <domain|sub> [--dry-run]".to_string();
-    let (Some(op @ ("add" | "rm")), Some(stack), Some(d)) = (a.first().map(String::as_str), a.get(1), a.get(2)) else { return Err(usage()) };
-    let add = op == "add";
+pub(crate) fn domain(add: bool, stack: &str, d: &str, dry: bool) -> Result<(), String> {
+    let op = if add { "add" } else { "rm" };
     let r = ops::root();
     let (stacks, _) = ops::load(&r)?;
-    let s = stacks.iter().find(|s| &s.name == stack).ok_or(format!("unknown stack `{stack}`"))?;
+    let s = stacks.iter().find(|s| s.name == stack).ok_or(format!("unknown stack `{stack}`"))?;
     // a bare label (`wiki`) is completed with the parent of the stack's first domain
-    let d = if d.contains('.') { d.clone() } else {
+    let d = if d.contains('.') { d.to_string() } else {
         let base = s.domains.first().and_then(|f| f.split_once('.')).ok_or("no existing domain to derive the parent from; pass the full domain")?.1;
         format!("{d}.{base}")
     };

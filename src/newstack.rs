@@ -1,25 +1,6 @@
 //! `strig new` / `strig add`: create a stack or add a service in the homelab repo (compose.yml, meta.yml, vault-encrypted .env, host_vars).
-use crate::{ops, secrets};
+use crate::{cli::Common, ops, secrets};
 use std::{io::Write, path::Path, process::{Command, Stdio}};
-
-struct Opts { pos: Vec<String>, host: Option<String>, image: Option<String>, domain: Option<String>, port: u16, auth: bool, yes: bool, env: Vec<String>, dry: bool }
-
-fn parse(a: &[String], dry: bool, usage: &str) -> Result<Opts, String> {
-    let mut o = Opts { pos: vec![], host: None, image: None, domain: None, port: 80, auth: false, yes: false, env: vec![], dry };
-    let mut it = a.iter();
-    while let Some(x) = it.next() {
-        let mut val = || it.next().cloned().ok_or(usage.to_string());
-        match x.as_str() {
-            "--host" => o.host = Some(val()?), "--image" => o.image = Some(val()?), "--domain" => o.domain = Some(val()?),
-            "--port" => o.port = val()?.parse().map_err(|_| "bad --port".to_string())?,
-            "--env" => o.env.push(val()?),
-            "--auth" => o.auth = true, "--yes" => o.yes = true,
-            f if f.starts_with('-') => return Err(usage.into()),
-            p => o.pos.push(p.into()),
-        }
-    }
-    Ok(o)
-}
 
 fn ident(s: &str) -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !s.starts_with('-') }
 fn dom_ok(d: &str) -> bool { d.contains('.') && d.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) && !d.starts_with(['.', '-']) }
@@ -64,9 +45,7 @@ pub(crate) fn vault(root: &Path, args: &[&str], input: Option<&str>) -> Result<S
 }
 
 /// `strig env <view|edit> <stack>`: show or edit the vault-encrypted stacks/<stack>/.env (interactive, inherits the terminal).
-pub(crate) fn env(a: &[String]) -> Result<(), String> {
-    let usage = "usage: strig env <view|edit> <stack>";
-    let (Some(m @ ("view" | "edit")), Some(stack), 2) = (a.first().map(String::as_str), a.get(1), a.len()) else { return Err(usage.into()) };
+pub(crate) fn env(m: &str, stack: &str) -> Result<(), String> {
     if !ident(stack) { return Err(format!("bad stack name `{stack}`")); }
     let r = ops::root();
     let p = r.join("stacks").join(stack).join(".env");
@@ -100,7 +79,7 @@ fn confirm(name: &str, yes: bool) -> Result<(), String> {
         let _ = std::io::stdin().read_line(&mut l);
         if !l.trim().eq_ignore_ascii_case("y") { println!("not deployed; run `strig deploy {name}` when ready"); return Ok(()); }
     }
-    match ops::deploy(&[name.to_string()])? { 0 => Ok(()), c => Err(format!("deploy failed (exit {c})")) }
+    match ops::deploy(Some(name), None, false, false, &[])? { 0 => Ok(()), c => Err(format!("deploy failed (exit {c})")) }
 }
 
 fn write_env(root: &Path, dir: &Path, text: &str) -> Result<(), String> {
@@ -108,23 +87,21 @@ fn write_env(root: &Path, dir: &Path, text: &str) -> Result<(), String> {
 }
 
 /// `strig new <name> --host <h> --image <i> --domain <d> [--port 80] [--auth] [--env K=V]... [--yes] [--dry-run]`
-pub(crate) fn new(a: &[String], dry: bool) -> Result<(), String> {
-    let usage = "usage: strig new <name> --host <host> --image <image> --domain <domain> [--port 80] [--auth] [--env K=V]... [--yes] [--dry-run]";
-    let o = parse(a, dry, usage)?;
-    let (Some(name), Some(host), Some(image), Some(domain), 1) = (o.pos.first(), &o.host, &o.image, &o.domain, o.pos.len()) else { return Err(usage.into()) };
+pub(crate) fn new(name: &str, host: &str, auth: bool, o: &Common) -> Result<(), String> {
+    let (image, domain) = (&o.image, o.domain.as_ref().ok_or("`new` needs --domain")?);
     if !ident(name) { return Err(format!("bad stack name `{name}` (lowercase letters, digits, -)")); }
     if !dom_ok(domain) { return Err(format!("bad domain `{domain}`")); }
     let r = ops::root();
     let (stacks, _) = ops::load(&r)?;
-    if stacks.iter().any(|s| &s.name == name) || r.join("stacks").join(name).exists() { return Err(format!("stack `{name}` already exists")); }
+    if stacks.iter().any(|s| s.name == name) || r.join("stacks").join(name).exists() { return Err(format!("stack `{name}` already exists")); }
     if let Some(s) = stacks.iter().find(|s| s.domains.contains(domain)) { return Err(format!("{domain} is already used by stack `{}`", s.name)); }
     let hv = r.join("host_vars").join(host).join("stacks.yml");
     let hv_text = std::fs::read_to_string(&hv).map_err(|_| format!("unknown host `{host}` (no {})", hv.display()))?;
     let compose = insert_service(&format!("name: {name}\nservices:\n"), &service_block(name, name, image, Some((domain, o.port)), &o.env), true)?;
-    let meta = format!("domains: [{domain}]\n{}", if o.auth { "auth: true\n" } else { "" });
+    let meta = format!("domains: [{domain}]\n{}", if auth { "auth: true\n" } else { "" });
     let env = env_text("", &compose, Some(domain))?;
     let hv_new = crate::mvstack::append(&hv_text, name)?;
-    if o.dry { println!("dry run: new stack `{name}` on {host}\n--- compose.yml\n{compose}--- meta.yml\n{meta}--- .env: {} variable(s)", secrets::parse_env(&env).len()); return Ok(()); }
+    if o.dry_run { println!("dry run: new stack `{name}` on {host}\n--- compose.yml\n{compose}--- meta.yml\n{meta}--- .env: {} variable(s)", secrets::parse_env(&env).len()); return Ok(()); }
     let dir = r.join("stacks").join(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // vault first: without a working vault nothing else is left behind
@@ -135,15 +112,13 @@ pub(crate) fn new(a: &[String], dry: bool) -> Result<(), String> {
 }
 
 /// `strig add <stack> <service> --image <i> [--domain <d> [--port 80]] [--env K=V]... [--yes] [--dry-run]`
-pub(crate) fn add(a: &[String], dry: bool) -> Result<(), String> {
-    let usage = "usage: strig add <stack> <service> --image <image> [--domain <domain> [--port 80]] [--env K=V]... [--yes] [--dry-run]";
-    let o = parse(a, dry, usage)?;
-    let (Some(stack), Some(svc), Some(image), 2) = (o.pos.first(), o.pos.get(1), &o.image, o.pos.len()) else { return Err(usage.into()) };
+pub(crate) fn add(stack: &str, svc: &str, o: &Common) -> Result<(), String> {
+    let image = &o.image;
     if !ident(svc) { return Err(format!("bad service name `{svc}`")); }
     if let Some(d) = &o.domain { if !dom_ok(d) { return Err(format!("bad domain `{d}`")); } }
     let r = ops::root();
     let (stacks, _) = ops::load(&r)?;
-    let s = stacks.iter().find(|s| &s.name == stack).ok_or(format!("unknown stack `{stack}`"))?;
+    let s = stacks.iter().find(|s| s.name == stack).ok_or(format!("unknown stack `{stack}`"))?;
     if s.services.iter().any(|x| &x.0 == svc) { return Err(format!("`{stack}` already has a service `{svc}`")); }
     if let Some(d) = &o.domain { if let Some(x) = stacks.iter().find(|x| x.domains.contains(d)) { return Err(format!("{d} is already used by stack `{}`", x.name)); } }
     let dir = r.join("stacks").join(stack);
@@ -153,7 +128,7 @@ pub(crate) fn add(a: &[String], dry: bool) -> Result<(), String> {
     let envp = dir.join(".env");
     let old = if envp.exists() { vault(&r, &["decrypt", "--output", "-", &envp.to_string_lossy()], None)? } else { String::new() };
     let env = env_text(&old, &compose, o.domain.as_deref())?;
-    if o.dry { println!("dry run: add `{svc}` to `{stack}`\n--- compose.yml\n{compose}--- .env: {} new variable(s)", secrets::parse_env(&env).len() - secrets::parse_env(&old).len()); return Ok(()); }
+    if o.dry_run { println!("dry run: add `{svc}` to `{stack}`\n--- compose.yml\n{compose}--- .env: {} new variable(s)", secrets::parse_env(&env).len() - secrets::parse_env(&old).len()); return Ok(()); }
     if env != old { write_env(&r, &dir, &env)?; }
     std::fs::write(&cp, compose).map_err(|e| e.to_string())?;
     if let Some(m) = meta { std::fs::write(dir.join("meta.yml"), m).map_err(|e| e.to_string())?; }

@@ -522,7 +522,7 @@ pub(crate) fn update(a: &[String]) -> Result<i32, String> {
             }
         }
         println!("{:14} [3/4] deploy  ansible-playbook --limit {} -e only={}", s.name, s.host, s.name);
-        let c = ops::deploy(&[s.name.clone()])?;
+        let c = ops::deploy(Some(&s.name), None, false, false, &[])?;
         if c != 0 { eprintln!("{}: {fl}, deploy FAILED (exit {c}); roll back with git revert and `strig deploy {}`", s.name, s.name); rc = 1; break 'done; }
         println!("{:14} [4/4] health  waiting (max 120 s)", s.name);
         let t0 = std::time::Instant::now();

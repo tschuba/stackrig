@@ -25,13 +25,11 @@ pub(crate) fn append(text: &str, name: &str) -> Result<String, String> {
     Ok(l.join("\n") + "\n")
 }
 
-pub(crate) fn mv(a: &[String], dry: bool) -> Result<(), String> {
-    let usage = || "usage: strig mv|move <stack> --to <host> [--dry-run]".to_string();
-    let (Some(name), Some("--to"), Some(to), None) = (a.first(), a.get(1).map(String::as_str), a.get(2), a.get(3)) else { return Err(usage()) };
+pub(crate) fn mv(name: &str, to: &str, dry: bool) -> Result<(), String> {
     let r = ops::root();
     let (stacks, _) = ops::load(&r)?;
-    let s = stacks.iter().find(|s| &s.name == name).ok_or(format!("unknown stack `{name}`"))?;
-    if &s.host == to { return Err(format!("`{name}` is already on {to}")); }
+    let s = stacks.iter().find(|s| s.name == name).ok_or(format!("unknown stack `{name}`"))?;
+    if s.host == to { return Err(format!("`{name}` is already on {to}")); }
     let f = |h: &str| r.join("host_vars").join(h).join("stacks.yml");
     if !f(to).exists() { return Err(format!("unknown host `{to}` (no {})", f(to).display())); }
     let (old, new) = (std::fs::read_to_string(f(&s.host)).map_err(|e| e.to_string())?, std::fs::read_to_string(f(to)).map_err(|e| e.to_string())?);

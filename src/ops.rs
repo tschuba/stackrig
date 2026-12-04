@@ -73,21 +73,11 @@ fn table(rows: Vec<Vec<String>>) {
 
 /// `[<stack>...] [--host <host>...]` filter of ls: stacks OR-ed, hosts OR-ed, both AND-ed.
 /// Every unknown stack/host, or a stack not on the given hosts, is an error (nothing is printed).
-fn filtered(cmd: &str, a: &[String]) -> Result<(Vec<Stack>, BTreeMap<String, String>), String> {
-    let usage = || format!("usage: strig {cmd} [<stack>...] [--host <host>...]");
-    let (mut names, mut hosts) = (vec![], vec![]);
-    let mut it = a.iter();
-    while let Some(x) = it.next() {
-        match x.as_str() {
-            "--host" => hosts.push(it.next().ok_or_else(usage)?),
-            n if !n.starts_with('-') => names.push(n),
-            _ => return Err(usage()),
-        }
-    }
+fn filtered(names: &[String], hosts: &[String]) -> Result<(Vec<Stack>, BTreeMap<String, String>), String> {
     let (stacks, ssh) = load(&root())?;
     let mut bad: Vec<String> = names.iter().filter(|n| !stacks.iter().any(|s| s.name == **n)).map(|n| format!("unknown stack `{n}`")).collect();
-    bad.extend(hosts.iter().filter(|h| !stacks.iter().any(|s| &s.host == **h)).map(|h| format!("unknown host `{h}`")));
-    let keep = |s: &Stack| (names.is_empty() || names.contains(&s.name.as_str())) && (hosts.is_empty() || hosts.contains(&&s.host));
+    bad.extend(hosts.iter().filter(|h| !stacks.iter().any(|s| &s.host == *h)).map(|h| format!("unknown host `{h}`")));
+    let keep = |s: &Stack| (names.is_empty() || names.contains(&s.name)) && (hosts.is_empty() || hosts.contains(&s.host));
     if bad.is_empty() { bad.extend(names.iter().filter(|n| !stacks.iter().any(|s| s.name == **n && keep(s))).map(|n| format!("stack `{n}` is not on the given host"))); }
     if !bad.is_empty() { return Err(bad.join("\n")); }
     let stacks: Vec<_> = stacks.into_iter().filter(keep).collect();
@@ -95,17 +85,12 @@ fn filtered(cmd: &str, a: &[String]) -> Result<(Vec<Stack>, BTreeMap<String, Str
     Ok((stacks, ssh))
 }
 
-pub(crate) fn ls(a: &[String]) -> Result<(), String> {
+pub(crate) fn ls(names: &[String], hosts: &[String], show: Option<Vec<String>>) -> Result<(), String> {
     const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
-    let usage = || "usage: strig ls [<stack>...] [--host <host>...] [--show <stack,host,state,service,image,tag,domains,auth>]".to_string();
-    let (mut cols, mut rest, mut it) = (None, vec![], a.iter());
-    while let Some(x) = it.next() {
-        if x == "--show" { if cols.replace(it.next().ok_or_else(usage)?).is_some() { return Err(usage()); } } else { rest.push(x.clone()); }
-    }
-    let shown = cols.is_some();
-    let cols: Vec<&str> = cols.map_or(COLS.to_vec(), |c| c.split(',').collect());
+    let shown = show.is_some();
+    let cols: Vec<&str> = show.as_ref().map_or(COLS.to_vec(), |c| c.iter().map(String::as_str).collect());
     if let Some(c) = cols.iter().find(|c| !COLS.contains(c)) { return Err(format!("unknown column `{c}` (one of: {})", COLS.join(", "))); }
-    let (stacks, ssh) = filtered("ls", &rest)?;
+    let (stacks, ssh) = filtered(names, hosts)?;
     // `name:tag` -> (name, tag); the first `:` after the last `/` splits (an earlier one is a registry port, a later one is inside `${VAR:-x}`)
     let split = |i: &str| { let base = i.rfind('/').map_or(0, |c| c + 1); i[base..].find(':').map_or((i.to_string(), String::new()), |c| (i[..base + c].to_string(), i[base + c + 1..].to_string())) };
     let mut live = BTreeMap::new();
@@ -180,19 +165,18 @@ pub(crate) fn drift() -> Result<usize, String> {
 }
 
 /// `strig deploy <stack>|--host <host> [ansible-playbook flags]`: the only deploy path stays Ansible.
-pub(crate) fn deploy(a: &[String]) -> Result<i32, String> {
-    let usage = || "usage: strig deploy <stack> | --host <host>  [--pull] [--remove-orphans] [ansible flags, e.g. --check --diff]".to_string();
-    let (host, only, rest) = match a.first().map(String::as_str) {
-        Some("--host") => (a.get(1).ok_or_else(usage)?.clone(), None, &a[2..]),
-        Some(n) if !n.starts_with('-') => (load(&root())?.0.iter().find(|s| s.name == n).ok_or(format!("unknown stack `{n}` (not in any host_vars)"))?.host.clone(), Some(n), &a[1..]),
-        _ => return Err(usage()),
+pub(crate) fn deploy(stack: Option<&str>, host: Option<&str>, pull: bool, orphans: bool, extra: &[String]) -> Result<i32, String> {
+    let host = match (host, stack) {
+        (Some(h), _) => h.to_string(),
+        (None, Some(n)) => load(&root())?.0.iter().find(|s| s.name == n).ok_or(format!("unknown stack `{n}` (not in any host_vars)"))?.host.clone(),
+        _ => return Err("usage: strig deploy <stack> | --host <host>".into()),
     };
     let mut c = std::process::Command::new("ansible-playbook");
     c.current_dir(root()).args(["site.yml", "--limit", &host]);
-    if let Some(n) = only { c.arg("-e").arg(format!("only={n}")); }
-    if rest.iter().any(|f| f == "--pull") { c.args(["-e", "pull_always=true"]); }
-    if rest.iter().any(|f| f == "--remove-orphans") { c.args(["-e", "remove_orphans=true"]); }
-    Ok(c.args(rest.iter().filter(|f| *f != "--pull" && *f != "--remove-orphans")).status().map_err(|e| format!("ansible-playbook: {e}"))?.code().unwrap_or(1))
+    if let Some(n) = stack { c.arg("-e").arg(format!("only={n}")); }
+    if pull { c.args(["-e", "pull_always=true"]); }
+    if orphans { c.args(["-e", "remove_orphans=true"]); }
+    Ok(c.args(extra).status().map_err(|e| format!("ansible-playbook: {e}"))?.code().unwrap_or(1))
 }
 
 #[cfg(test)]
