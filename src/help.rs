@@ -4,20 +4,23 @@ pub(crate) const HELP: &str = "strig - run Coolify compose stacks without Coolif
 USAGE:
     strig <command> [args]
 
-COMMANDS:
+LOCAL STACKS (a directory with a compose file):
     render      Print the final compose YAML of a stack (writes .env.generated)
     up          Render and start a stack with `docker compose up`
     doctor      Check host and stacks for problems
     coolify     Leave Coolify: import, migrate, move, proxy, route (`strig help coolify`)
-    ls          List homelab stacks: host, state, service, image, tag, domains, auth (--show for columns; run in the homelab repo or set STRIG_HOME)
+
+HOMELAB (Git repo + Ansible; run in the repo or set STRIG_HOME):
+    ls          List stacks: host, state, service, image, tag, domains, auth (--show for columns)
     drift       Compare Git with the hosts (missing, extra, differs)
     update      Check for newer image tags, pin digests, update a stack (pull, deploy, health check)
-    new         Create a homelab stack (compose.yml, meta.yml, vault .env, host_vars)
-    add         Add a service to a homelab stack
+    new         Create a stack (compose.yml, meta.yml, vault .env, host_vars)
+    add         Add a service to a stack
     env         View or edit the vault-encrypted .env of a stack
-    mv, move    Move a homelab stack to another host (host_vars entry)
-    domain      Add or remove a domain of a homelab stack (meta.yml + Traefik rule)
+    mv, move    Move a stack to another host (host_vars entry)
+    domain      Add or remove a domain of a stack (meta.yml + Traefik rule)
     deploy      Run Ansible for one stack or host
+
     help        Show help for a command: `strig help <command>`
 
 OPTIONS:
@@ -149,19 +152,35 @@ Compares Git with what runs on each host; prints one line per finding, or `no dr
     differs   ~/homelab/stacks/<n>/compose.yml on the host is missing or != compose.yml in Git (only compose.yml is compared)
 
 Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a warning.",
-        "update" => "strig update [-i|--interactive] [--deploy] [--outdated] [--major] [--commit|--branch|--single-branch[=<name>]|--push|--pr] [--include <pattern>...] [--exclude <pattern>...] --check|--pin|(plain) <stack>|--all   (exactly one stack or --all)
+        "update" => "strig update [mode] [select] [git] [--deploy] <stack> | --all      (exactly one stack or --all)
 
+MODE (default: bump fixed tags to the newest one in compose.yml)
     --check            Show newer tags (same format: prefix, suffix, number of parts) and the registry digest of `latest`. Writes nothing.
-    -i, --interactive  Interactive (plain update only): per image `Y` apply, `n` keep, a tag to use that version instead (checked in
-                       the registry), `q` abort (nothing written). Images without a newer tag can be changed by typing a tag, too.
+    --pin              Rewrite `latest`/untagged images to repo:<tag>@sha256:<digest> (tag found by digest among the 20 newest
+                       plain version tags; else repo:latest@sha256:...). Edits compose.yml only, you commit.
+    -i, --interactive  Plain update only: per image `Y` apply, `n` keep, a tag to use that version instead (checked in the registry),
+                       `q` abort (nothing written). Images without a newer tag can be changed by typing a tag, too.
                        Afterwards asks before deploying. Prompts go to stderr.
-    --include <pattern>  Only matching services (repeatable). <pattern> is `service` or `stack/service`; `*` matches any text, quote it
-                       (`'db*'`). A pattern without `*` that matches nothing is an error. Works with --all.
+
+LISTING (implies --check unless -i/--deploy/--commit/... is given; not with --pin)
+    --outdated         Only list services with an update. `latest` and major-only services are counted in the summary line, not listed.
+    --deployed         Implies --check --outdated: compare `latest` with the digest pulled on the host (ssh, docker image inspect);
+                       a different digest counts as an update.
+    --major            Also take major jumps. Default: stay in the same major (for 0.x the first non-zero part counts: 0.21.x stays 0.21.x);
+                       a higher one is only shown as `(major available: ...)`.
+
+SELECT
+    --include <pattern>  Only matching services (repeatable; `--include=<pattern>` works too). <pattern> is `service` or `stack/service`;
+                       `*` matches any text, quote it (`'db*'`). A pattern without `*` that matches nothing is an error. Works with --all.
     --exclude <pattern>  Skip matching services (repeatable, wins over --include). Only matching images are edited, pulled and
                        checked; the deploy and the health check still cover the whole stack (compose restarts only what changed).
+
+DEPLOY
     --deploy           Also deploy after writing the files (pull, Ansible, health check). Without it (and without -i) only the files
                        change and the output says `NOT deployed; run: strig deploy <stack>`. With -i the deploy is asked instead.
     -y, --yes          With --deploy on a terminal: do not ask before deploying (without a terminal it never asks).
+
+GIT (not with --check)
     --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`, `... pin image digests` for --pin)
                        on the current branch. Aborts a stack whose compose/.env files have uncommitted changes (exit 1).
     --branch           Commit each stack on its own branch `strig/update-<stack>-<YYYYMMDD>`, started from the repo's default branch (must be
@@ -169,18 +188,12 @@ Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a war
     --single-branch[=<name>]  With --all: one shared branch (`strig/update-<YYYYMMDD>`), one commit per stack. Implies --commit.
     --push             Push the branch (needs --branch/--single-branch). With --deploy only after a healthy deploy; failed stacks stay local.
     --pr               Open a PR against the default branch via `gh pr create` (implies --push).
-    --outdated         Only list services with an update. Implies --check unless -i/--deploy/--commit/... is given (not with --pin). `latest` and major-only
-                       services are counted in the summary line, not listed.
-    --deployed         Implies --check --outdated: compare `latest` with the digest pulled on the host (ssh, docker image inspect);
-                       a different digest counts as an update.
-    --major            Also take major jumps. Default: stay in the same major (for 0.x the first non-zero part counts: 0.21.x stays 0.21.x);
-                       a higher one is only shown as `(major available: ...)`.
-    --pin              Rewrite `latest`/untagged images to repo:<tag>@sha256:<digest> (tag found by digest among the 20 newest
-                       plain version tags; else repo:latest@sha256:...). Edits compose.yml only, you commit.
-    <stack>|--all      Bump fixed tags to the newest one in compose.yml; with --deploy also `docker pull` all images on the host, `strig deploy`
-                       (Ansible), then wait up to 120 s for health: Docker healthcheck, else running without restarts.
-                       Exit 1 on failure; with --check exit 3 means updates are available (0 = none); no automatic rollback (git revert + `strig deploy`). No backup yet.
-                       Images with `${VAR}` are listed as `skipped (variable)` and never changed or pulled; a downgrade (typed tag older than current) is not reported.
+
+DETAILS
+    With --deploy also `docker pull` all images on the host, `strig deploy` (Ansible), then wait up to 120 s for health: Docker healthcheck,
+    else running without restarts. Exit 1 on failure; with --check exit 3 means updates are available (0 = none); usage errors exit 2.
+    No automatic rollback (git revert + `strig deploy`). No backup yet.
+    Images with `${VAR}` are listed as `skipped (variable)` and never changed or pulled; a downgrade (typed tag older than current) is not reported.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",
         "domain" => "strig domain add|rm <stack> <domain|sub> [--dry-run]
