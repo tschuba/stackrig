@@ -19,7 +19,7 @@ HOMELAB (Git repo + Ansible; run in the repo or set STRIG_HOME):
     new         Create a stack (compose.yml, meta.yml, vault .env, host_vars)
     add         Add a service to a stack
     env         View or edit the vault-encrypted .env of a stack
-    mv, move    Move a stack to another host (host_vars entry)
+    mv          Move a stack to another host (host_vars entry)
     domain      Add or remove a domain of a stack (meta.yml + Traefik rule)
     deploy      Run Ansible for one stack or host
 
@@ -214,7 +214,7 @@ Select and git options work as for `strig update` (`strig help update`).",
 Adds/removes a domain in stacks/<stack>/meta.yml and in the Traefik Host(...) rule of the compose file.
 A bare `sub` is completed with the parent of the stack's first domain. Refuses domains used by another stack
 and rules it cannot edit safely (&&, PathPrefix, several Host rules). Warns if DNS has no record. Deploy afterwards.",
-        "mv" | "move" => "strig mv|move <stack> --to <host> [--dry-run]
+        "mv" => "strig mv <stack> --to <host> [--dry-run]
 
 Moves the entry of <stack> from its host's host_vars/<host>/stacks.yml to the one of <host> (line-wise, comments stay).
 Nothing else changes: volumes/data stay on the old host (copy them by hand), and the old host keeps its containers.

@@ -50,12 +50,10 @@ fn options_without_effect_are_rejected() {
 }
 
 #[test]
-fn new_needs_a_domain_and_move_is_an_alias_of_mv() {
+fn new_needs_a_domain_and_move_is_gone() {
     let o = strig(&["new", "a", "--host", "h", "--image", "i"]);
     assert!(err(&o).contains("--domain"), "{}", err(&o));
-    // runtime error (no repo), not a usage error: the alias was parsed
-    let o = strig(&["move", "s", "--to", "h"]);
-    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(strig(&["move", "s", "--to", "h"]).status.code(), Some(2));
 }
 
 #[test]

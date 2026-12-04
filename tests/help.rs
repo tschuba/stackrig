@@ -74,8 +74,8 @@ fn coolify_namespace_and_moved_commands() {
 }
 
 #[test]
-fn mv_and_move_are_aliases() {
-    assert_eq!(out(&strig(&["help", "mv"])), out(&strig(&["move", "--help"])));
-    assert!(out(&strig(&["mv", "--help"])).starts_with("strig mv|move"));
+fn mv_help() {
+    assert_eq!(out(&strig(&["help", "mv"])), out(&strig(&["mv", "--help"])));
+    assert!(out(&strig(&["mv", "--help"])).starts_with("strig mv "));
     assert_eq!(strig(&["mv", "x"]).status.code(), Some(2));
 }

@@ -48,7 +48,6 @@ pub(crate) enum Cmd {
     /// Add or remove a domain of a stack
     Domain { op: DomainOp, stack: String, domain: String, #[arg(long)] dry_run: bool },
     /// Move a stack to another host
-    #[command(visible_alias = "move")]
     Mv { stack: String, #[arg(long)] to: String, #[arg(long)] dry_run: bool },
     /// Print the final compose YAML of a stack
     Render { #[arg(required_unless_present = "all")] dir: Option<String>, #[arg(long, value_name = "ROOT", num_args = 0..=1, default_missing_value = ".", conflicts_with = "dir")] all: Option<String> },
@@ -85,7 +84,7 @@ pub(crate) enum Cmd {
 }
 
 /// Commands handled here; everything else still goes through the old parsers.
-pub(crate) const CMDS: [&str; 17] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move", "render", "up", "doctor", "coolify", "update", "outdated", "pin", "completions"];
+pub(crate) const CMDS: [&str; 16] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "render", "up", "doctor", "coolify", "update", "outdated", "pin", "completions"];
 
 #[derive(Subcommand)]
 pub(crate) enum Coolify {
