@@ -86,7 +86,7 @@ impl App {
         if rows.is_empty() && self.tab != Tab::Stacks {
             let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches".into() } else { match self.tab { Tab::Drift => "no drift", Tab::Outdated => "all images up to date", _ => "nothing to show" }.into() };
             f.render_widget(Paragraph::new(msg).style(Style::new().add_modifier(Modifier::DIM)), main);
-        } else if self.tab == Tab::Stacks && self.grouped && !self.detail {
+        } else if self.tab == Tab::Stacks && self.grouped && (!self.detail || self.table.selected().is_none()) {
             f.render_stateful_widget(table(rows, cols, main.width, &[4]), main, &mut self.table);
         } else if self.tab == Tab::Stacks && self.grouped {
             let sel = self.table.selected().and_then(|i| rows.get(i)).map(|r| r[0].clone());
@@ -164,7 +164,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
             }
             KeyCode::Char('/') => app.typing = true,
             KeyCode::Char('r') => app.refresh(),
-            KeyCode::Down | KeyCode::Char('j') => app.table.select(Some((sel + 1).min(n.saturating_sub(1)))),
+            KeyCode::Down | KeyCode::Char('j') => app.table.select(Some(if app.table.selected().is_none() { 0 } else { (sel + 1).min(n.saturating_sub(1)) })),
             KeyCode::Up | KeyCode::Char('k') => app.table.select(Some(sel.saturating_sub(1))),
             _ => {}
         }
