@@ -279,80 +279,63 @@ fn glob(p: &str, t: &str) -> bool {
     }
 }
 
-const USAGE: &str = "usage: strig update [options] <stack>|--all
-  mode:    (plain) | --check | --pin     [-i] [--major] [--outdated [--deployed]] [--deploy [-y]]
-  git:     [--commit | --branch | --single-branch[=<name>]] [--push | --pr]
-  filter:  [--include <pattern>]... [--exclude <pattern>]...
-examples: strig update --check --all
-          strig update --deploy shop
-          strig update --all --single-branch --push   (see `strig help update`)";
-
-const FLAGS: [&str; 19] = ["--check", "--pin", "-i", "--interactive", "--deploy", "--outdated", "--deployed", "--major", "--all", "--commit", "--branch", "--single-branch", "--push", "--pr", "--include", "--exclude", "--help", "--yes", "-y"];
-
-fn lev(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut prev = std::mem::replace(&mut row[0], i + 1);
-        for (j, cb) in b.iter().enumerate() {
-            let cur = row[j + 1];
-            row[j + 1] = (prev + (ca != *cb) as usize).min(row[j] + 1).min(cur + 1);
-            prev = cur;
-        }
-    }
-    row[b.len()]
+#[derive(clap::Parser)]
+#[command(name = "strig update", disable_help_flag = true, disable_version_flag = true)]
+struct Args {
+    stack: Option<String>,
+    #[arg(long)] all: bool,
+    #[arg(long, conflicts_with = "pin")] check: bool,
+    #[arg(long)] pin: bool,
+    #[arg(short, long)] interactive: bool,
+    #[arg(long)] deploy: bool,
+    #[arg(long)] outdated: bool,
+    #[arg(long)] deployed: bool,
+    #[arg(long)] major: bool,
+    #[arg(short, long)] yes: bool,
+    #[arg(long)] commit: bool,
+    #[arg(long)] branch: bool,
+    /// `--single-branch` or `--single-branch=<name>`
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")] single_branch: Option<String>,
+    #[arg(long)] push: bool,
+    #[arg(long)] pr: bool,
+    #[arg(long)] include: Vec<String>,
+    #[arg(long)] exclude: Vec<String>,
 }
 
 struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, dep: bool, outdated: bool, deployed: bool, major: bool, yes: bool, name: Option<String>, single: Option<String>, single_on: bool, branch: bool, pr: bool, push: bool, commit: bool }
 
 impl Opts {
     fn parse(a: &[String]) -> Result<Opts, String> {
-        // `--include/--exclude <pattern>` (repeatable) are taken out first so their values are not mistaken for the stack
-        let (mut inc, mut exc, mut rest, mut it) = (vec![], vec![], vec![], a.iter());
-        while let Some(x) = it.next() {
-            let (list, v) = match x.as_str() {
-                "--include" | "--exclude" => (if x == "--include" { &mut inc } else { &mut exc }, it.next().ok_or(format!("{x} needs a pattern\n{USAGE}"))?.clone()),
-                _ => { rest.push(x.clone()); continue }
-            };
-            list.push(if v.contains('/') { v } else { format!("*/{v}") });
-        }
-        let a = &rest[..];
-        for x in a.iter().filter(|x| x.starts_with('-')) {
-            let k = x.split('=').next().unwrap();
-            if x.starts_with("--single-branch=") || FLAGS.contains(&k) { continue; }
-            let hint = FLAGS.iter().min_by_key(|f| lev(k, f)).filter(|f| lev(k, f) <= 2 || (k.len() > 3 && f.starts_with(k))).map(|f| format!(" (did you mean {f}?)")).unwrap_or_default();
-            return Err(format!("unknown option `{x}`{hint}\n{USAGE}"));
-        }
-        let has = |f: &str| a.iter().any(|x| x == f);
-        if has("--help") { return Err(USAGE.into()); }
-        let mut mode = if has("--check") { Mode::Check } else if has("--pin") { Mode::Pin } else { Mode::Update };
-        let (inter, dep, outdated, deployed) = (has("-i") || has("--interactive"), has("--deploy"), has("--outdated"), has("--deployed"));
-        let outdated = outdated || deployed; // --deployed implies --outdated
+        let g = <Args as clap::Parser>::try_parse_from(std::iter::once("update").chain(a.iter().map(String::as_str))).map_err(|e| e.render().to_string().trim_start_matches("error: ").to_string())?;
+        // `--include db` means `*/db`
+        let pat = |v: Vec<String>| v.into_iter().map(|v| if v.contains('/') { v } else { format!("*/{v}") }).collect::<Vec<_>>();
+        let (inc, exc) = (pat(g.include), pat(g.exclude));
+        let mut mode = if g.check { Mode::Check } else if g.pin { Mode::Pin } else { Mode::Update };
+        let (inter, dep) = (g.interactive, g.deploy);
+        let (outdated, deployed) = (g.outdated || g.deployed, g.deployed); // --deployed implies --outdated
+        let single = g.single_branch.clone().filter(|n| !n.is_empty());
+        let single_on = g.single_branch.is_some();
+        let (branch, pr) = (g.branch, g.pr);
+        let push = g.push || pr;
+        let commit = g.commit || branch || single_on;
         if outdated && mode == Mode::Pin { return Err("--outdated/--deployed do not work with --pin (they only list; try: strig update --check --outdated)".into()); }
         // a bare --outdated/--deployed only lists: implies --check unless the user asked to write/deploy
-        let writes = inter || dep || ["--commit", "--branch", "--push", "--pr", "--single-branch"].iter().any(|f| has(f)) || a.iter().any(|x| x.starts_with("--single-branch="));
+        let writes = inter || dep || g.commit || branch || push || single_on;
         if outdated && mode == Mode::Update && !writes { mode = Mode::Check; }
         if deployed && mode != Mode::Check { return Err("--deployed only lists, it cannot be combined with -i/--deploy/--commit/--branch/--push/--pr (try: strig update --check --outdated --deployed)".into()); }
         if inter && mode != Mode::Update { return Err("-i/--interactive only works with a plain update (not --check/--pin)".into()); }
         if dep && mode != Mode::Update { return Err("--deploy only works with a plain update (not --check/--pin)".into()); }
-        let names: Vec<_> = a.iter().filter(|x| !x.starts_with('-')).collect();
-        if names.len() > 1 { return Err(format!("only one stack allowed, got: {} (use --all or run once per stack)", names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", "))); }
-        let name = names.first().map(|n| n.to_string());
-        match (name.is_some(), has("--all")) {
-            (false, false) => return Err(format!("missing stack: give a <stack> or --all\n{USAGE}")),
+        let name = g.stack;
+        match (name.is_some(), g.all) {
+            (false, false) => return Err("missing stack: give a <stack> or --all".into()),
             (true, true) => return Err("give either a <stack> or --all, not both".into()),
             _ => {}
         }
-        let single = a.iter().find_map(|x| x.strip_prefix("--single-branch=").map(String::from));
-        let single_on = single.is_some() || has("--single-branch");
-        let (branch, pr) = (has("--branch"), has("--pr"));
-        let push = has("--push") || pr;
-        let commit = has("--commit") || branch || single_on;
         if (commit || push) && mode == Mode::Check { return Err("--commit/--branch/--single-branch/--push/--pr do not work with --check".into()); }
         if branch && single_on { return Err("--branch and --single-branch cannot be combined".into()); }
         if single_on && name.is_some() { return Err("--single-branch needs --all (for one stack use --branch)".into()); }
-        if push && !branch && !single_on { return Err(format!("--push/--pr need --branch or --single-branch, e.g. strig update {} {} --push", name.as_deref().map_or("--all --single-branch".into(), |n| format!("--branch {n}")), if pr { "--pr" } else { "" }).trim_end().replace("  ", " ")); }
-        Ok(Opts { inc, exc, mode, inter, dep, outdated, deployed, major: has("--major"), yes: has("--yes") || has("-y"), name, single, single_on, branch, pr, push, commit })
+        if push && !branch && !single_on { return Err(format!("--push/--pr need --branch or --single-branch, e.g. strig update {}{}", name.as_deref().map_or("--all --single-branch".into(), |n| format!("--branch {n}")), if pr { " --pr" } else { " --push" })); }
+        Ok(Opts { inc, exc, mode, inter, dep, outdated, deployed, major: g.major, yes: g.yes, name, single, single_on, branch, pr, push, commit })
     }
 }
 
@@ -571,8 +554,12 @@ mod tests {
     #[test]
     fn parse_opts() {
         let p = |x: &[&str]| Opts::parse(&v(x)).map(|_| ()).unwrap_err();
-        assert!(p(&["--chek", "a"]).contains("did you mean --check"));
-        assert!(p(&["a", "b"]).contains("only one stack"));
+        assert!(p(&["--chek", "a"]).contains("--check"));
+        assert!(p(&["a", "b"]).contains("unexpected argument"));
+        assert!(p(&["--check", "--pin", "a"]).contains("cannot be used"));
+        assert!(Opts::parse(&v(&["--include=db", "--exclude", "x/y", "a"])).is_ok_and(|o| o.inc == ["*/db"] && o.exc == ["x/y"]));
+        assert!(Opts::parse(&v(&["--all", "--single-branch=x"])).is_ok_and(|o| o.single.as_deref() == Some("x")));
+        assert!(Opts::parse(&v(&["--all", "--single-branch"])).is_ok_and(|o| o.single_on && o.single.is_none()));
         assert!(p(&["--push", "--all"]).contains("--branch"));
         assert!(p(&[]).contains("missing stack"));
         assert!(Opts::parse(&v(&["--all", "--single-branch=x", "--push"])).is_ok());
