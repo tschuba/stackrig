@@ -302,6 +302,9 @@ struct Args {
     #[arg(long)] exclude: Vec<String>,
 }
 
+/// The option set of `update`, for shell completion (`Cmd::Update` only forwards the raw arguments).
+pub(crate) fn command() -> clap::Command { <Args as clap::CommandFactory>::command() }
+
 struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, dep: bool, outdated: bool, deployed: bool, major: bool, yes: bool, name: Option<String>, single: Option<String>, single_on: bool, branch: bool, pr: bool, push: bool, commit: bool }
 
 impl Opts {

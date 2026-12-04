@@ -67,6 +67,8 @@ pub(crate) enum Cmd {
     /// Check for newer image tags, pin digests, update a stack
     /// Arguments are parsed by `update::Opts` (its own clap parser)
     Update { #[arg(allow_hyphen_values = true, trailing_var_arg = true)] args: Vec<String> },
+    /// Print a shell completion script (bash, zsh, fish, ...)
+    Completions { shell: clap_complete::Shell },
     /// Run Ansible for one stack or host; flags after the stack go to ansible-playbook
     #[command(trailing_var_arg = true)]
     Deploy {
@@ -79,7 +81,7 @@ pub(crate) enum Cmd {
 }
 
 /// Commands handled here; everything else still goes through the old parsers.
-pub(crate) const CMDS: [&str; 14] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move", "render", "up", "doctor", "coolify", "update"];
+pub(crate) const CMDS: [&str; 15] = ["ls", "drift", "env", "deploy", "new", "add", "domain", "mv", "move", "render", "up", "doctor", "coolify", "update", "completions"];
 
 #[derive(Subcommand)]
 pub(crate) enum Coolify {

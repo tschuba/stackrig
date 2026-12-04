@@ -66,3 +66,14 @@ fn deploy_passes_unknown_flags_to_ansible() {
     let o = strig(&["deploy", "--pull", "s"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
 }
+
+#[test]
+fn completions_cover_every_command_and_update_options() {
+    for sh in ["bash", "zsh", "fish"] {
+        let o = strig(&["completions", sh]);
+        assert!(o.status.success(), "{sh}: {}", err(&o));
+        let t = String::from_utf8_lossy(&o.stdout);
+        for w in ["render", "drift", "coolify", "single-branch", "remove-orphans", "trust"] { assert!(t.contains(w), "{sh} misses {w}"); }
+    }
+    usage_errors(&[(&["completions", "nope"], "possible values")]);
+}

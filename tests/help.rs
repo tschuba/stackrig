@@ -4,7 +4,7 @@ fn strig(args: &[&str]) -> Output { Command::new(env!("CARGO_BIN_EXE_strig")).ar
 fn out(o: &Output) -> String { String::from_utf8_lossy(&o.stdout).into_owned() }
 fn err(o: &Output) -> String { String::from_utf8_lossy(&o.stderr).into_owned() }
 
-const CMDS: [&str; 14] = ["new", "add", "render", "up", "coolify", "proxy", "route", "doctor", "import", "migrate", "ls", "drift", "deploy", "update"];
+const CMDS: [&str; 15] = ["new", "add", "render", "up", "coolify", "proxy", "route", "doctor", "import", "migrate", "ls", "drift", "deploy", "update", "completions"];
 
 #[test]
 fn overview_lists_all_commands() {

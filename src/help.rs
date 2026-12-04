@@ -21,6 +21,7 @@ HOMELAB (Git repo + Ansible; run in the repo or set STRIG_HOME):
     domain      Add or remove a domain of a stack (meta.yml + Traefik rule)
     deploy      Run Ansible for one stack or host
 
+    completions Print a shell completion script: `strig completions bash|zsh|fish|elvish|powershell`
     help        Show help for a command: `strig help <command>`
 
 OPTIONS:
@@ -221,6 +222,9 @@ Runs `ansible-vault view|edit` on stacks/<stack>/.env in the homelab repo (or ST
 Appends a service to stacks/<stack>/compose.yml (with --domain: Traefik labels, `proxy` network, domain in meta.yml).
 Magic variables (SERVICE_PASSWORD_* ...) in the new service are added to the encrypted .env; existing values are never overwritten.
 Asks before `strig deploy <stack>` (--yes: deploy without asking).",
+        "completions" => "strig completions <bash|zsh|fish|elvish|powershell>
+
+Prints the completion script to stdout. E.g. `strig completions zsh > ~/.zfunc/_strig`, or `source <(strig completions bash)`.",
         "deploy" => "strig deploy <stack> | --host <host> [--pull] [--remove-orphans] [ansible-playbook flags]
 
 Runs `ansible-playbook site.yml --limit <host> [-e only=<stack>]` in the homelab repo (or STRIG_HOME).
