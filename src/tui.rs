@@ -15,7 +15,7 @@ const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Stacks, Drift, Doctor, Outdated }
 
-struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, pending: usize, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
+struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
     fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS } }
@@ -26,7 +26,7 @@ impl App {
     }
     /// State of one service from the container list: its container state, `missing` (stack up, service not), `not deployed`, or `?` (host not queried).
     fn svc_state(&self, host: &str, stack: &str, svc: &str) -> String {
-        let Some(c) = self.conts.get(host) else { return "?".into() };
+        let Some(c) = self.conts.get(host) else { return if self.querying.contains(host) { "…" } else { "?" }.into() };
         let mine: Vec<&str> = c.iter().filter(|(p, s, _)| p == stack && s == svc).map(|(_, _, st)| st.as_str()).collect();
         if mine.is_empty() { return if c.iter().any(|(p, _, _)| p == stack) { "missing" } else { "not deployed" }.into(); }
         if mine.iter().all(|s| *s == "running") { "running".into() } else { mine.iter().find(|s| **s != "running").unwrap().to_string() }
@@ -44,7 +44,7 @@ impl App {
     }
     fn stack_rows(&self) -> Vec<Vec<String>> {
         self.stacks.iter().map(|s| vec![s.name.clone(), s.host.clone(),
-            match self.live.get(&s.host) { None => "?".into(), Some(m) => m.get(&s.name).map_or("not deployed".into(), |(r, a)| format!("{r}/{a} up")) },
+            match self.live.get(&s.host) { None => if self.querying.contains(&s.host) { "…" } else { "?" }.into(), Some(m) => m.get(&s.name).map_or("not deployed".into(), |(r, a)| format!("{r}/{a} up")) },
             s.services.len().to_string(), s.domains.join(", ")]).collect()
     }
     fn refresh(&mut self) {
@@ -70,17 +70,23 @@ impl App {
             std::thread::spawn(move || { let _ = tx.send(Msg::Drift(ops::find_drift())); });
             return;
         }
-        if self.pending > 0 { return; }
+        if !self.querying.is_empty() { return; }
         self.errs.clear();
-        for (h, t) in self.ssh.clone() { let tx = self.tx.clone(); self.pending += 1; std::thread::spawn(move || { let _ = tx.send(Msg::Live(h, ops::containers(&t))); }); }
+        for (h, t) in self.ssh.clone() { let tx = self.tx.clone(); self.querying.insert(h.clone()); std::thread::spawn(move || { let _ = tx.send(Msg::Live(h, ops::containers(&t))); }); }
     }
+    fn busy(&self, t: Tab) -> bool { match t { Tab::Stacks => !self.querying.is_empty(), Tab::Drift => self.drift_pending, Tab::Doctor => self.doctor_pending, Tab::Outdated => self.outdated_pending } }
     fn draw(&mut self, f: &mut Frame) {
+        // frame from the clock: the loop redraws every 100 ms
+        let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() / 100) % 10) as usize];
         let (rows, cols) = (self.rows(), self.cols());
         let [bar, main, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
-        f.render_widget(Line::from(TABS.iter().flat_map(|(t, n)| [Span::styled(format!(" {n} "), if *t == self.tab { Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD) } else { Style::new() }), Span::raw(" ")]).collect::<Vec<_>>()), bar);
+        f.render_widget(Line::from(TABS.iter().flat_map(|(t, n)| [Span::styled(if self.busy(*t) { format!(" {n} {spin} ") } else { format!(" {n} ") }, if *t == self.tab { Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD) } else { Style::new() }), Span::raw(" ")]).collect::<Vec<_>>()), bar);
         let mut rows = rows;
         rows.iter_mut().for_each(|r| if self.tab == Tab::Stacks && r.len() > 2 && self.errs.contains_key(&r[1]) { r[2] = "unreachable".into(); });
-        if self.tab == Tab::Stacks && self.grouped && !self.detail {
+        if rows.is_empty() && self.tab != Tab::Stacks {
+            let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches".into() } else { match self.tab { Tab::Drift => "no drift", Tab::Outdated => "all images up to date", _ => "nothing to show" }.into() };
+            f.render_widget(Paragraph::new(msg).style(Style::new().add_modifier(Modifier::DIM)), main);
+        } else if self.tab == Tab::Stacks && self.grouped && !self.detail {
             f.render_stateful_widget(table(rows, cols, main.width, &[4]), main, &mut self.table);
         } else if self.tab == Tab::Stacks && self.grouped {
             let sel = self.table.selected().and_then(|i| rows.get(i)).map(|r| r[0].clone());
@@ -95,9 +101,9 @@ impl App {
             let shave: &[usize] = if self.tab == Tab::Stacks { &[3, 4, 5, 6] } else { &[] };
             f.render_stateful_widget(table(rows, cols, main.width, shave), main, &mut self.table);
         }
-        let busy = self.pending > 0 || self.drift_pending || self.doctor_pending || self.outdated_pending;
+        let busy = TABS.iter().any(|(t, _)| self.busy(*t));
         let status = if self.typing { format!("/{}_  (Enter: apply, Esc: clear)", self.filter) }
-            else { format!("q quit  Tab/Shift+Tab switch  v stacks/services  d details  / filter{}  r refresh{}{}", if self.filter.is_empty() { String::new() } else { format!(" [{}]", self.filter) }, if busy { "  refreshing…".to_string() } else { String::new() }, if self.errs.is_empty() { String::new() } else { format!("  unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")) }) };
+            else { format!("q quit  Tab/Shift+Tab switch  v stacks/services  d details  / filter{}  r refresh{}{}", if self.filter.is_empty() { String::new() } else { format!(" [{}]", self.filter) }, if busy { format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }) } else { String::new() }, if self.errs.is_empty() { String::new() } else { format!("  unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")) }) };
         f.render_widget(Paragraph::new(status), foot);
     }
 }
@@ -105,7 +111,7 @@ impl App {
 pub(crate) fn run() -> Result<(), String> {
     let (stacks, ssh) = ops::load(&ops::root())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), pending: 0, tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, table: TableState::default(), tx, rx };
+    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, table: TableState::default(), tx, rx };
     let mut term = ratatui::init();
     let r = looped(&mut term, &mut app);
     ratatui::restore();
@@ -115,7 +121,7 @@ pub(crate) fn run() -> Result<(), String> {
 fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     loop {
         while let Ok(m) = app.rx.try_recv() { match m {
-            Msg::Live(h, r) => { app.pending -= 1; match r { Ok(c) => { app.live.insert(h.clone(), ops::counts(&c)); app.conts.insert(h, c); } Err(e) => { app.errs.insert(h, e); } } }
+            Msg::Live(h, r) => { app.querying.remove(&h); match r { Ok(c) => { app.live.insert(h.clone(), ops::counts(&c)); app.conts.insert(h, c); } Err(e) => { app.errs.insert(h, e); } } }
             Msg::Outdated(r) => {
                 app.outdated_pending = false;
                 app.outdated = Some(r.unwrap_or_else(|e| vec![vec![String::new(), String::new(), String::new(), e]]));
