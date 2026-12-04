@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.0.0](https://github.com/tschuba/stackrig/compare/v1.2.0...v2.0.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** drop the 'move' alias of mv
+* **cli:** unify host options (--host = stack host, --coolify-host = Coolify host)
+* **cli:** fold coolify migrate into import --secrets, route into proxy route
+* **cli:** split update into update, outdated and pin
+
+### Features
+
+* **cli:** add 'strig completions &lt;shell&gt;' ([8b8d807](https://github.com/tschuba/stackrig/commit/8b8d807d9bfaf02fdd62be4b04134c753b3dba0c))
+* **cli:** drop the 'move' alias of mv ([06e3556](https://github.com/tschuba/stackrig/commit/06e3556d0e75ab2a7c2e2e5212ef3e3b59453b91))
+* **cli:** fold coolify migrate into import --secrets, route into proxy route ([557d08e](https://github.com/tschuba/stackrig/commit/557d08ed24b1524fc69de6b526b3849cb1a0a667))
+* **cli:** render/doctor --all takes an optional root (default .) ([36d898b](https://github.com/tschuba/stackrig/commit/36d898bc551259ac56bc020376cc7f352122f87a))
+* **cli:** split update into update, outdated and pin ([501f11a](https://github.com/tschuba/stackrig/commit/501f11a5a080a36dd1ec85d6ca9d6675e301e4fd))
+* **cli:** unify host options (--host = stack host, --coolify-host = Coolify host) ([cf34be8](https://github.com/tschuba/stackrig/commit/cf34be8a94b7a289186379bbd8113f6137c41f31))
+* drift --json and outdated --json ([de70693](https://github.com/tschuba/stackrig/commit/de70693afca46f0724401e9a44ca8cd608c749c2))
+* **ls:** add --json ([a3c1d3e](https://github.com/tschuba/stackrig/commit/a3c1d3ecc9177942299aa9b884b98448b9cf3716))
+* terminal UI when running strig without arguments ([#15](https://github.com/tschuba/stackrig/issues/15)) ([a578669](https://github.com/tschuba/stackrig/commit/a578669719d0d16d1272967c1957b825712fdc9f))
+
 ## [1.2.0](https://github.com/tschuba/stackrig/compare/v1.1.0...v1.2.0) (2026-12-02)
 
 
