@@ -3,6 +3,7 @@ pub(crate) const HELP: &str = "strig - run Coolify compose stacks without Coolif
 
 USAGE:
     strig <command> [args]
+    strig               In a terminal: interactive dashboard (stacks, drift, doctor, outdated; Tab, /, r, q)
 
 LOCAL STACKS (a directory with a compose file):
     render      Print the final compose YAML of a stack (writes .env.generated)

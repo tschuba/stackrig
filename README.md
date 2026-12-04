@@ -10,6 +10,12 @@ brew install stackrig   # prebuilt binary (macOS/Linux, arm64/x86_64)
 brew upgrade stackrig   # update
 ```
 
+## Terminal UI
+
+Run `strig` without arguments in a terminal (in the homelab repo or with `STRIG_HOME`) for a read-only dashboard:
+tabs Stacks, Drift, Doctor, Outdated. `Tab` switches, `/` filters, `r` refreshes from the hosts, `q` quits.
+Without a terminal, `strig` prints help. Build without it: `cargo build --no-default-features`.
+
 ## Stacks behind Coolify's Traefik (inner Traefik)
 
 Run strig stacks on another host (or next to Coolify) and let Coolify's Traefik forward their domains to one inner Traefik.
