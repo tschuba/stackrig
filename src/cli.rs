@@ -51,14 +51,14 @@ pub(crate) enum Cmd {
     #[command(visible_alias = "move")]
     Mv { stack: String, #[arg(long)] to: String, #[arg(long)] dry_run: bool },
     /// Print the final compose YAML of a stack
-    Render { #[arg(required_unless_present = "all")] dir: Option<String>, #[arg(long, value_name = "ROOT", conflicts_with = "dir")] all: Option<String> },
+    Render { #[arg(required_unless_present = "all")] dir: Option<String>, #[arg(long, value_name = "ROOT", num_args = 0..=1, default_missing_value = ".", conflicts_with = "dir")] all: Option<String> },
     /// Render and start a stack with `docker compose up`
     #[command(trailing_var_arg = true)]
     Up { dir: String, #[arg(allow_hyphen_values = true)] compose_args: Vec<String> },
     /// Check host and stacks for problems
     Doctor {
         #[arg(long)] fix: bool,
-        #[arg(long, value_name = "ROOT", conflicts_with = "rest")] all: Option<String>,
+        #[arg(long, value_name = "ROOT", num_args = 0..=1, default_missing_value = ".", conflicts_with = "rest")] all: Option<String>,
         /// `[fix] [<dir>]` (a leading `fix` is the old spelling of --fix)
         rest: Vec<String>,
     },

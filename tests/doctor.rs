@@ -124,10 +124,12 @@ fn all_checks_every_stack_dir_and_fails_if_any_fails() {
 }
 
 #[test]
-fn all_without_dir_is_a_usage_error() {
-    let o = Env::new("usage").run(&["--all"]);
-    assert_eq!(o.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("--all"), "{}", String::from_utf8_lossy(&o.stderr));
+fn bare_all_checks_the_current_directory() {
+    let e = Env::new("allcwd");
+    e.stack("good", PLAIN);
+    let o = Command::new(env!("CARGO_BIN_EXE_strig")).args(["doctor", "--all"]).current_dir(e.root.join("stacks"))
+        .env("PATH", format!("{}:{}", e.root.join("bin").display(), std::env::var("PATH").unwrap())).output().unwrap();
+    assert!(out(&o).contains("OK       good"), "{}", out(&o));
 }
 
 #[test]

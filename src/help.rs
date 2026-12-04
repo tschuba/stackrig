@@ -41,14 +41,14 @@ pub(crate) fn help_for(cmd: &str) -> Option<&'static str> {
     proxy     Start/stop the inner Traefik behind Coolify's Traefik; `proxy route` points Coolify's Traefik at a stack
 
 Details: `strig help coolify <command>` or `strig coolify <command> --help`.",
-        "render" => "strig render <dir> | strig render --all <root>
+        "render" => "strig render <dir> | strig render --all [<root>]
 
 Renders the compose file of <dir>: fills SERVICE_URL/FQDN/PASSWORD/... variables, adds Traefik
 labels, the project name and the external network `proxy`. The YAML goes to stdout.
 While an inner Traefik exists (`strig help proxy`) the labels are plain `http` only (no tls/certresolver/redirect).
 Side effect: creates/extends <dir>/.env.generated (mode 600); existing values are never changed.
 
-    --all <root>   Render every stack dir below <root>; prints OK/ERROR per stack, exit 1 on any error
+    --all [<root>] Render every stack dir below <root> (default: current directory); prints OK/ERROR per stack, exit 1 on any error
 
 Refused if <dir>/.lock exists (its content is the reason).",
         "up" => "strig up <dir> [compose up args]
@@ -87,14 +87,14 @@ Coolify's Traefik reloads it by itself. Use together with STRIG_BEHIND_PROXY=1 a
     --dry-run    Print the config, write nothing
 
 Refused if <dir>/.lock exists. Writes .env.generated like `render`.",
-        "doctor" => "strig doctor [--fix] [<dir> | --all <root>]
+        "doctor" => "strig doctor [--fix] [<dir> | --all [<root>]]
 
 Checks: Docker and Compose reachable, network `proxy`. With a dir: renders a temp copy and reports
 locks, render errors, variables without a value, secrets `up` would newly generate, and .env* readable by others.
 
     --fix        Create network `proxy`, set .env/.env.generated to mode 600
     <dir>        Check one stack
-    --all <root> Check every stack dir below <root>
+    --all [<root>] Check every stack dir below <root> (default: current directory)
 
 Exit code 1 if errors remain (warnings do not count).",
         "import" => "strig coolify import [--secrets] <host|local> <target-dir> [--only a,b] [--dry-run]

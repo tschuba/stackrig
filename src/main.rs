@@ -84,7 +84,7 @@ fn main() {
             Ok(c.status().ok().and_then(|s| s.code()).unwrap_or(1))
         }
         Doctor { fix, all, rest } => match (all.as_deref(), rest.as_slice()) {
-            (_, [_, _, ..]) => Err("usage: strig doctor [--fix] [<dir> | --all <root>]".into()),
+            (_, [_, _, ..]) => Err("usage: strig doctor [--fix] [<dir> | --all [<root>]]".into()),
             (all, rest) => Ok(doctor(fix, all, rest.first().map(String::as_str))),
         },
         Coolify(c) => match c {
