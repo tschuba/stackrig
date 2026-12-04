@@ -18,7 +18,7 @@ On the stack host (or with `--to <host>`) run `strig coolify proxy up --trust <c
 While that container exists, `render`/`up` emit one plain `http` router per service (no TLS, certresolver or redirect:
 Coolify's Traefik terminates TLS); `STRIG_BEHIND_PROXY=1|0` forces the mode. Untested against a real setup.
 
-Then `strig coolify proxy route <stack-dir> --from <coolify-host> --to <stack-host>` writes `stackrig-<stack>.yaml` into Coolify's Traefik (see `strig help route`).
+Then `strig coolify proxy route <stack-dir> --from <coolify-host> --to <stack-host>` writes `stackrig-<stack>.yaml` into Coolify's Traefik (see `strig coolify proxy route --help`).
 
 ## Releases
 
