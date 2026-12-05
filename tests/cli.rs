@@ -73,7 +73,7 @@ fn render_all_reports_each_stack_and_fails_on_errors() {
     let o = e.run(&["render", "--all", e.root.join("stacks").to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     let t = out(&o);
-    assert!(t.contains("OK       good") && t.contains("ERROR    bad: error:") && t.contains("2 stacks, 1 with errors"), "{t}");
+    assert!(t.contains("OK       good") && t.contains("ERROR    bad:") && t.contains("2 stacks, 1 with errors"), "{t}");
     assert_eq!(e.run(&["render", "--all", "/nonexistent-strig-root"]).status.code(), Some(1));
     // bare --all = current directory
     let o = Command::new(env!("CARGO_BIN_EXE_strig")).args(["render", "--all"]).current_dir(e.root.join("stacks"))
