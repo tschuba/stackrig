@@ -3,6 +3,10 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: existing tag to (re)build and publish, e.g. v2.0.0
+        required: false
 permissions:
   contents: write
   pull-requests: write
@@ -10,8 +14,8 @@ jobs:
   release-please:
     runs-on: ubuntu-24.04
     outputs:
-      created: ${{ steps.rp.outputs.release_created }}
-      tag: ${{ steps.rp.outputs.tag_name }}
+      created: ${{ steps.rp.outputs.release_created || inputs.tag != '' }}
+      tag: ${{ steps.rp.outputs.tag_name || inputs.tag }}
     steps:
       - id: rp
         uses: googleapis/release-please-action@v4
@@ -40,7 +44,7 @@ jobs:
         run: |
           name="strig-${TAG#v}-$TARGET"
           tar -czf "$name.tar.gz" -C "target/$TARGET/release" strig
-          gh release upload "$TAG" "$name.tar.gz"
+          gh release upload --clobber "$TAG" "$name.tar.gz"
 
   tap:
     needs: [release-please, build]
