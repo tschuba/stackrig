@@ -1,8 +1,9 @@
 //! Read-only dashboard: the `strig ls` table and the `strig drift` view (Tab cycles), `/` filter, `r` refreshes from the hosts in the background.
 use crate::ops::{self, Live, Stack};
-use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind}, layout::Constraint, widgets::Block, style::{Modifier, Style}, style::Color, text::{Line, Span}, widgets::{Cell, Row, Table, TableState, Paragraph}, layout::Layout, DefaultTerminal, Frame};
+use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind}, layout::Constraint, widgets::{Block, BorderType, Borders, Clear}, style::{Modifier, Style}, style::Color, text::{Line, Span}, widgets::{Cell, Row, Table, TableState, Paragraph}, layout::Layout, DefaultTerminal, Frame};
 use std::{collections::BTreeMap, sync::mpsc, time::Duration};
 
+const ACCENT: Color = Color::Cyan;
 const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
 const DCOLS: [&str; 3] = ["host", "stack", "drift"];
 const CCOLS: [&str; 2] = ["level", "check"];
@@ -15,7 +16,7 @@ const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Stacks, Drift, Doctor, Outdated }
 
-struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
+struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
     fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS } }
@@ -74,13 +75,31 @@ impl App {
         self.errs.clear();
         for (h, t) in self.ssh.clone() { let tx = self.tx.clone(); self.querying.insert(h.clone()); std::thread::spawn(move || { let _ = tx.send(Msg::Live(h, ops::containers(&t))); }); }
     }
+    fn refresh_if_empty(&mut self) {
+        if (self.tab == Tab::Drift && self.drift.is_none()) || (self.tab == Tab::Doctor && self.doctor.is_none()) || (self.tab == Tab::Outdated && self.outdated.is_none()) { self.refresh(); }
+    }
     fn busy(&self, t: Tab) -> bool { match t { Tab::Stacks => !self.querying.is_empty(), Tab::Drift => self.drift_pending, Tab::Doctor => self.doctor_pending, Tab::Outdated => self.outdated_pending } }
     fn draw(&mut self, f: &mut Frame) {
         // frame from the clock: the loop redraws every 100 ms
         let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() / 100) % 10) as usize];
         let (rows, cols) = (self.rows(), self.cols());
         let [bar, main, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
-        f.render_widget(Line::from(TABS.iter().flat_map(|(t, n)| [Span::styled(if self.busy(*t) { format!(" {n} {spin} ") } else { format!(" {n} ") }, if *t == self.tab { Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD) } else { Style::new() }), Span::raw(" ")]).collect::<Vec<_>>()), bar);
+        f.render_widget(Line::from(TABS.iter().flat_map(|(t, n)| {
+            let (bad, col) = self.badge(*t);
+            let label = format!(" {n}{} ", if self.busy(*t) { format!(" {spin}") } else { String::new() });
+            let st = if *t == self.tab { Style::new().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new().add_modifier(Modifier::DIM) };
+            let mut v = vec![Span::styled(label, st)];
+            if bad > 0 { v.push(Span::styled(format!(" {bad} "), Style::new().fg(Color::Black).bg(col).add_modifier(Modifier::BOLD))); }
+            v.push(Span::raw("  "));
+            v
+        }).collect::<Vec<_>>()), bar);
+        let count = rows.len();
+        let title = format!(" {} ({count}) ", TABS.iter().find(|(t, _)| *t == self.tab).unwrap().1);
+        let mut blk = Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(ACCENT)).title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)));
+        if self.tab == Tab::Stacks { blk = blk.title(self.summary().right_aligned()); }
+        let outer = main;
+        let main = blk.inner(outer);
+        f.render_widget(blk, outer);
         let mut rows = rows;
         rows.iter_mut().for_each(|r| if self.tab == Tab::Stacks && r.len() > 2 && self.errs.contains_key(&r[1]) { r[2] = "unreachable".into(); });
         if rows.is_empty() && self.tab != Tab::Stacks {
@@ -102,16 +121,53 @@ impl App {
             f.render_stateful_widget(table(rows, cols, main.width, shave), main, &mut self.table);
         }
         let busy = TABS.iter().any(|(t, _)| self.busy(*t));
-        let status = if self.typing { format!("/{}_  (Enter: apply, Esc: clear)", self.filter) }
-            else { format!("q quit  Tab/Shift+Tab switch  v stacks/services  d details  / filter{}  r refresh{}{}", if self.filter.is_empty() { String::new() } else { format!(" [{}]", self.filter) }, if busy { format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }) } else { String::new() }, if self.errs.is_empty() { String::new() } else { format!("  unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")) }) };
+        let dim = Style::new().add_modifier(Modifier::DIM);
+        let status = if self.typing { Line::from(vec![Span::styled(" / ", Style::new().fg(Color::Black).bg(ACCENT)), Span::raw(format!(" {}▏ ", self.filter)), Span::styled(format!("{count} matches  Enter apply · Esc clear"), dim)]) }
+            else {
+                let mut v = vec![Span::styled(" ? help · / filter · r refresh · q quit ", dim)];
+                if !self.filter.is_empty() { v.push(Span::styled(format!(" filter: {} ", self.filter), Style::new().fg(Color::Black).bg(Color::Yellow))); }
+                if busy { v.push(Span::styled(format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }), Style::new().fg(ACCENT))); }
+                if !self.errs.is_empty() { v.push(Span::styled(format!("  ✖ unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")), Style::new().fg(Color::Red))); }
+                Line::from(v)
+            };
         f.render_widget(Paragraph::new(status), foot);
+        if self.help { self.draw_help(f); }
+    }
+    /// Problem count + badge colour for a tab (red = errors, yellow = drift/warnings/updates).
+    fn badge(&self, t: Tab) -> (usize, Color) {
+        match t {
+            Tab::Stacks => (self.errs.len(), Color::Red),
+            Tab::Drift => (self.drift.as_ref().map_or(0, |d| d.len()), Color::Yellow),
+            Tab::Doctor => { let d = self.doctor.as_deref().unwrap_or_default(); (d.iter().filter(|r| !matches!(r[0].as_str(), "OK" | "FIXED")).count(), if d.iter().any(|r| r[0] == "ERROR") { Color::Red } else { Color::Yellow }) }
+            Tab::Outdated => (self.outdated.as_ref().map_or(0, |d| d.len()), Color::Yellow),
+        }
+    }
+    /// `12 stacks · 31 services · ● 29 up · ✖ 2 down` from the data loaded so far.
+    fn summary(&self) -> Line<'static> {
+        let st = self.svc_rows(None, &["state"]);
+        let all: Vec<&str> = st.iter().map(|r| r[0].as_str()).filter(|s| !s.is_empty()).collect();
+        let up = all.iter().filter(|s| **s == "running").count();
+        let down = all.iter().filter(|s| matches!(**s, "exited" | "dead" | "missing" | "restarting" | "paused" | "created")).count();
+        let mut v = vec![Span::raw(format!(" {} stacks · {} services · ", self.stacks.len(), all.len())), Span::styled(format!("● {up} up"), Style::new().fg(Color::Green))];
+        if down > 0 { v.push(Span::styled(format!(" · ✖ {down} down"), Style::new().fg(Color::Red))); }
+        v.push(Span::raw(" "));
+        Line::from(v)
+    }
+    fn draw_help(&self, f: &mut Frame) {
+        let keys = [("Tab / Shift+Tab, 1-4", "switch tab"), ("j/k, ↑/↓", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
+        let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
+        let a = f.area();
+        let (w, h) = (52.min(a.width), (lines.len() as u16 + 2).min(a.height));
+        let r = ratatui::layout::Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h);
+        f.render_widget(Clear, r);
+        f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(ACCENT)).title(" Keys ")), r);
     }
 }
 
 pub(crate) fn run() -> Result<(), String> {
     let (stacks, ssh) = ops::load(&ops::root())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, table: TableState::default(), tx, rx };
+    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, table: TableState::default(), tx, rx };
     let mut term = ratatui::init();
     let r = looped(&mut term, &mut app);
     ratatui::restore();
@@ -146,6 +202,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
         let Event::Key(k) = event::read()? else { continue };
         if k.kind != KeyEventKind::Press { continue; }
         let n = app.rows().len();
+        if app.help { app.help = false; continue; }
         if app.typing {
             match k.code { KeyCode::Enter => app.typing = false, KeyCode::Esc => { app.typing = false; app.filter.clear() } KeyCode::Backspace => { app.filter.pop(); } KeyCode::Char(c) => app.filter.push(c), _ => {} }
             app.table.select(None);
@@ -153,14 +210,21 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
         }
         let sel = app.table.selected().unwrap_or(0);
         match k.code {
+            KeyCode::Esc if !app.filter.is_empty() => { app.filter.clear(); app.table.select(None); }
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+            KeyCode::Char('?') => app.help = true,
+            KeyCode::Char(c @ '1'..='4') => { app.tab = TABS[c as usize - '1' as usize].0; app.table.select(None); app.refresh_if_empty(); }
+            KeyCode::Char('g') | KeyCode::Home => app.table.select(Some(0)),
+            KeyCode::Char('G') | KeyCode::End => app.table.select(Some(n.saturating_sub(1))),
+            KeyCode::PageDown => app.table.select(Some((sel + 10).min(n.saturating_sub(1)))),
+            KeyCode::PageUp => app.table.select(Some(sel.saturating_sub(10))),
             KeyCode::Char('d') if app.tab == Tab::Stacks && app.grouped => app.detail = !app.detail,
             KeyCode::Char('v') if app.tab == Tab::Stacks => { app.grouped = !app.grouped; app.table.select(None); }
             KeyCode::Tab | KeyCode::BackTab => {
                 let i = TABS.iter().position(|(t, _)| *t == app.tab).unwrap();
                 app.tab = TABS[if k.code == KeyCode::Tab { (i + 1) % TABS.len() } else { (i + TABS.len() - 1) % TABS.len() }].0;
                 app.table.select(None);
-                if (app.tab == Tab::Drift && app.drift.is_none()) || (app.tab == Tab::Doctor && app.doctor.is_none()) || (app.tab == Tab::Outdated && app.outdated.is_none()) { app.refresh(); }
+                app.refresh_if_empty();
             }
             KeyCode::Char('/') => app.typing = true,
             KeyCode::Char('r') => app.refresh(),
@@ -192,14 +256,20 @@ fn color(c: &str) -> Style {
     Style::new().fg(fg)
 }
 
+/// Status symbol in front of coloured cells (also readable without colour).
+fn sym(c: &str) -> String {
+    let s = match color(c).fg { Some(Color::Green) => "● ", Some(Color::Yellow) => "◐ ", Some(Color::Red) => "✖ ", _ => return c.to_string() };
+    format!("{s}{c}")
+}
+
 /// Table sized to `width`: when too wide, the widest of the `shave` columns shrink first (down to 8).
 fn table<'a>(rows: Vec<Vec<String>>, cols: &[&str], width: u16, shave: &[usize]) -> Table<'a> {
-    let mut w: Vec<usize> = (0..cols.len()).map(|i| rows.iter().map(|r| r[i].chars().count()).chain([cols[i].len()]).max().unwrap()).collect();
-    let avail = (width as usize).saturating_sub(2 * (cols.len() - 1));
+    let mut w: Vec<usize> = (0..cols.len()).map(|i| rows.iter().map(|r| sym(&r[i]).chars().count()).chain([cols[i].len()]).max().unwrap()).collect();
+    let avail = (width as usize).saturating_sub(2 * (cols.len() - 1) + 1);
     while w.iter().sum::<usize>() > avail {
         let Some(i) = shave.iter().copied().filter(|&i| w[i] > 8).max_by_key(|&i| w[i]) else { break };
         w[i] -= 1;
     }
-    Table::new(rows.into_iter().map(|r| Row::new(r.into_iter().map(|c| { let st = color(&c); Cell::from(c).style(st) }))), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
-        .header(Row::new(cols.iter().map(|c| c.to_uppercase())).style(Style::new().add_modifier(Modifier::BOLD))).row_highlight_style(Style::new().add_modifier(Modifier::REVERSED)).column_spacing(2)
+    Table::new(rows.into_iter().map(|r| Row::new(r.into_iter().map(|c| { let st = color(&c); Cell::from(sym(&c)).style(st) }))), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
+        .header(Row::new(cols.iter().map(|c| c.to_uppercase())).style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))).highlight_symbol("▌").row_highlight_style(Style::new().bg(Color::Indexed(238)).add_modifier(Modifier::BOLD)).column_spacing(2)
 }
