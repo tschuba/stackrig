@@ -1,6 +1,6 @@
 //! Read-only dashboard: the `strig ls` table and the `strig drift` view (Tab cycles), `/` filter, `r` refreshes from the hosts in the background.
 use crate::ops::{self, Live, Stack};
-use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind}, layout::Constraint, widgets::{Block, BorderType, Borders, Clear}, style::{Modifier, Style}, style::Color, text::{Line, Span}, widgets::{TableState, Paragraph}, layout::Layout, DefaultTerminal, Frame};
+use ratatui::{crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind}, layout::Constraint, widgets::{Block, BorderType, Borders, Clear}, style::{Modifier, Style}, style::Color, text::{Line, Span}, widgets::{TableState, Paragraph}, layout::Layout, DefaultTerminal, Frame};
 use std::{collections::BTreeMap, sync::mpsc, time::Duration};
 
 mod widgets;
@@ -17,7 +17,7 @@ const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Stacks, Drift, Doctor, Outdated }
 
-struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
+struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, tab_x: Vec<(u16, u16)>, list: ratatui::layout::Rect, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
     fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS } }
@@ -87,15 +87,21 @@ impl App {
         let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() / 100) % 10) as usize];
         let (rows, cols) = (self.rows(), self.cols());
         let [bar, main, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
-        f.render_widget(Line::from(TABS.iter().flat_map(|(t, n)| {
+        let (mut spans, mut x) = (vec![], 0u16);
+        self.tab_x.clear();
+        for (t, n) in TABS.iter() {
             let (bad, col) = self.badge(*t);
             let label = format!(" {n}{} ", if self.busy(*t) { format!(" {spin}") } else { String::new() });
             let st = if *t == self.tab { Style::new().fg(Color::Black).bg(accent()).add_modifier(Modifier::BOLD) } else { Style::new().add_modifier(Modifier::DIM) };
-            let mut v = vec![Span::styled(label, st)];
-            if bad > 0 { v.push(Span::styled(format!(" {bad} "), Style::new().fg(Color::Black).bg(col).add_modifier(Modifier::BOLD))); }
-            v.push(Span::raw("  "));
-            v
-        }).collect::<Vec<_>>()), bar);
+            let start = x;
+            x += label.chars().count() as u16;
+            spans.push(Span::styled(label, st));
+            if bad > 0 { let b = format!(" {bad} "); x += b.chars().count() as u16; spans.push(Span::styled(b, Style::new().fg(Color::Black).bg(col).add_modifier(Modifier::BOLD))); }
+            self.tab_x.push((start, x));
+            spans.push(Span::raw("  "));
+            x += 2;
+        }
+        f.render_widget(Line::from(spans), bar);
         let count = rows.len();
         let title = format!(" {} ({count}) ", TABS.iter().find(|(t, _)| *t == self.tab).unwrap().1);
         let mut blk = Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(accent())).title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)));
@@ -108,14 +114,17 @@ impl App {
         if rows.is_empty() {
             let never = match self.tab { Tab::Drift => self.drift.is_none(), Tab::Doctor => self.doctor.is_none(), Tab::Outdated => self.outdated.is_none(), Tab::Stacks => false };
             let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches – Esc clears the filter".into() } else if never { "press r to run".into() } else { match self.tab { Tab::Drift => "✔ no drift – everything is in sync", Tab::Outdated => "✔ all images are up to date", Tab::Stacks => "no stacks found", _ => "nothing to show" }.into() };
+            self.list = Default::default();
             f.render_widget(Paragraph::new(msg).style(Style::new().add_modifier(Modifier::DIM)), main);
         } else if self.tab == Tab::Stacks && self.grouped && (!self.detail || self.table.selected().is_none()) {
+            self.list = main;
             f.render_stateful_widget(table(rows, cols, main.width, &[4]), main, &mut self.table);
         } else if self.tab == Tab::Stacks && self.grouped {
             let err = self.table.selected().and_then(|i| rows.get(i)).and_then(|r| self.errs.get(&r[1]).map(|e| (r[1].clone(), e.clone())));
             let sel = self.table.selected().and_then(|i| rows.get(i)).map(|r| r[0].clone());
             let wide = main.width >= 140; // wide terminal: details beside the table, else below
             let [top, bot] = if wide { Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(main) } else { Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(main) };
+            self.list = top;
             f.render_stateful_widget(table(rows, cols, top.width, &[4]), top, &mut self.table);
             let blk = Block::new().borders(if wide { Borders::LEFT } else { Borders::TOP }).title(sel.as_ref().map_or("services".to_string(), |s| format!("services of {s}")));
             let inner = blk.inner(bot);
@@ -129,8 +138,9 @@ impl App {
             if keep.len() < cols.len() {
                 let c: Vec<&str> = keep.iter().map(|&i| cols[i]).collect();
                 let r = rows.into_iter().map(|r| keep.iter().map(|&i| r[i].clone()).collect()).collect();
+                self.list = main;
                 f.render_stateful_widget(table(r, &c, main.width, &[3, 4]), main, &mut self.table);
-            } else { f.render_stateful_widget(table(rows, cols, main.width, shave), main, &mut self.table); }
+            } else { self.list = main; f.render_stateful_widget(table(rows, cols, main.width, shave), main, &mut self.table); }
         }
         let busy = TABS.iter().any(|(t, _)| self.busy(*t));
         let dim = Style::new().add_modifier(Modifier::DIM);
@@ -171,7 +181,7 @@ impl App {
         Line::from(v)
     }
     fn draw_help(&self, f: &mut Frame) {
-        let keys = [("Tab / Shift+Tab, 1-4", "switch tab"), ("j/k, ↑/↓", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
+        let keys = [("Tab / Shift+Tab, 1-4", "switch tab (or click)"), ("j/k, ↑/↓, wheel", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
         let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
         let a = f.area();
         let (w, h) = (52.min(a.width), (lines.len() as u16 + 2).min(a.height));
@@ -184,9 +194,11 @@ impl App {
 pub(crate) fn run() -> Result<(), String> {
     let (stacks, ssh) = ops::load(&ops::root())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, table: TableState::default(), tx, rx };
+    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx };
     let mut term = ratatui::init();
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     let r = looped(&mut term, &mut app);
+    let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     r.map_err(|e| e.to_string())
 }
@@ -217,7 +229,25 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
         if app.auto && app.tab == Tab::Stacks && app.updated.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)) { app.refresh(); }
         term.draw(|f| app.draw(f))?;
         if !event::poll(Duration::from_millis(100))? { continue; }
-        let Event::Key(k) = event::read()? else { continue };
+        let k = match event::read()? {
+            Event::Key(k) => k,
+            Event::Mouse(m) if !app.help && !app.typing => {
+                let n = app.rows().len();
+                match m.kind {
+                    MouseEventKind::ScrollDown => app.table.select(Some(app.table.selected().map_or(0, |i| (i + 1).min(n.saturating_sub(1))))),
+                    MouseEventKind::ScrollUp => app.table.select(Some(app.table.selected().map_or(0, |i| i.saturating_sub(1)))),
+                    MouseEventKind::Down(MouseButton::Left) if m.row == 0 => if let Some(i) = app.tab_x.iter().position(|&(a, b)| (a..b).contains(&m.column)) { app.tab = TABS[i].0; app.table.select(None); app.refresh_if_empty(); },
+                    // list: one header line, then rows from the scroll offset
+                    MouseEventKind::Down(MouseButton::Left) if (app.list.y + 1..app.list.y + app.list.height).contains(&m.row) && (app.list.x..app.list.x + app.list.width).contains(&m.column) => {
+                        let i = app.table.offset() + (m.row - app.list.y - 1) as usize;
+                        if i < n { app.table.select(Some(i)); }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            _ => continue,
+        };
         if k.kind != KeyEventKind::Press { continue; }
         let n = app.rows().len();
         if app.help { app.help = false; continue; }
@@ -273,7 +303,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut live = Live::new();
         live.insert("h".into(), BTreeMap::from([("zeta".into(), (1, 1)), ("alpha".into(), (1, 2))]));
-        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, table: TableState::default(), tx, rx }
+        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx }
     }
     fn names(a: &App) -> Vec<String> { a.rows().into_iter().map(|r| r[0].clone()).collect() }
     #[test]
