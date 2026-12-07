@@ -16,14 +16,16 @@ const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Stacks, Drift, Doctor, Outdated }
 
-struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
+struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
     fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS } }
     fn rows(&self) -> Vec<Vec<String>> {
         let f = self.filter.to_lowercase();
         let all = match self.tab { Tab::Stacks if self.grouped => self.stack_rows(), Tab::Stacks => self.svc_rows(None, &COLS), Tab::Drift => self.drift.clone().unwrap_or_default(), Tab::Doctor => self.doctor.clone().unwrap_or_default(), Tab::Outdated => self.outdated.clone().unwrap_or_default() };
-        all.into_iter().filter(|r| f.is_empty() || r.iter().any(|c| c.to_lowercase().contains(&f))).collect()
+        let mut v: Vec<Vec<String>> = all.into_iter().filter(|r| f.is_empty() || r.iter().any(|c| c.to_lowercase().contains(&f))).collect();
+        match self.sort { 1 => v.sort_by_key(|r| r.iter().map(|c| severity(c)).min()), 2 => v.sort_by(|a, b| a[0].to_lowercase().cmp(&b[0].to_lowercase())), _ => {} }
+        v
     }
     /// State of one service from the container list: its container state, `missing` (stack up, service not), `not deployed`, or `?` (host not queried).
     fn svc_state(&self, host: &str, stack: &str, svc: &str) -> String {
@@ -102,20 +104,22 @@ impl App {
         f.render_widget(blk, outer);
         let mut rows = rows;
         rows.iter_mut().for_each(|r| if self.tab == Tab::Stacks && r.len() > 2 && self.errs.contains_key(&r[1]) { r[2] = "unreachable".into(); });
-        if rows.is_empty() && self.tab != Tab::Stacks {
-            let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches".into() } else { match self.tab { Tab::Drift => "no drift", Tab::Outdated => "all images up to date", _ => "nothing to show" }.into() };
+        if rows.is_empty() {
+            let never = match self.tab { Tab::Drift => self.drift.is_none(), Tab::Doctor => self.doctor.is_none(), Tab::Outdated => self.outdated.is_none(), Tab::Stacks => false };
+            let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches – Esc clears the filter".into() } else if never { "press r to run".into() } else { match self.tab { Tab::Drift => "✔ no drift – everything is in sync", Tab::Outdated => "✔ all images are up to date", Tab::Stacks => "no stacks found", _ => "nothing to show" }.into() };
             f.render_widget(Paragraph::new(msg).style(Style::new().add_modifier(Modifier::DIM)), main);
         } else if self.tab == Tab::Stacks && self.grouped && (!self.detail || self.table.selected().is_none()) {
             f.render_stateful_widget(table(rows, cols, main.width, &[4]), main, &mut self.table);
         } else if self.tab == Tab::Stacks && self.grouped {
+            let err = self.table.selected().and_then(|i| rows.get(i)).and_then(|r| self.errs.get(&r[1]).map(|e| (r[1].clone(), e.clone())));
             let sel = self.table.selected().and_then(|i| rows.get(i)).map(|r| r[0].clone());
             let [top, bot] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(main);
             f.render_stateful_widget(table(rows, cols, top.width, &[4]), top, &mut self.table);
             let blk = Block::new().borders(ratatui::widgets::Borders::TOP).title(sel.as_ref().map_or("services".to_string(), |s| format!("services of {s}")));
             let inner = blk.inner(bot);
             f.render_widget(blk, bot);
-            let drows = sel.map(|s| self.svc_rows(Some(&s), &DETAIL)).unwrap_or_default();
-            f.render_widget(table(drows, &DETAIL, inner.width, &[2, 3, 4]), inner);
+            if let Some((h, e)) = err { f.render_widget(Paragraph::new(format!("✖ {h} unreachable: {e}")).style(Style::new().fg(Color::Red)).wrap(ratatui::widgets::Wrap { trim: true }), inner); }
+            else { let drows = sel.map(|s| self.svc_rows(Some(&s), &DETAIL)).unwrap_or_default(); f.render_widget(table(drows, &DETAIL, inner.width, &[2, 3, 4]), inner); }
         } else {
             let shave: &[usize] = if self.tab == Tab::Stacks { &[3, 4, 5, 6] } else { &[] };
             f.render_stateful_widget(table(rows, cols, main.width, shave), main, &mut self.table);
@@ -124,14 +128,18 @@ impl App {
         let dim = Style::new().add_modifier(Modifier::DIM);
         let status = if self.typing { Line::from(vec![Span::styled(" / ", Style::new().fg(Color::Black).bg(ACCENT)), Span::raw(format!(" {}▏ ", self.filter)), Span::styled(format!("{count} matches  Enter apply · Esc clear"), dim)]) }
             else {
-                let mut v = vec![Span::styled(" ? help · / filter · r refresh · q quit ", dim)];
+                let mut v = vec![Span::styled(" ? help · / filter · s sort · r refresh · q quit ", dim)];
                 if !self.filter.is_empty() { v.push(Span::styled(format!(" filter: {} ", self.filter), Style::new().fg(Color::Black).bg(Color::Yellow))); }
+                if self.sort > 0 { v.push(Span::styled(format!(" sort: {} ", ["", "problems first", "name"][self.sort as usize]), Style::new().fg(Color::Black).bg(ACCENT))); }
                 if busy { v.push(Span::styled(format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }), Style::new().fg(ACCENT))); }
                 if !self.errs.is_empty() { v.push(Span::styled(format!("  ✖ unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")), Style::new().fg(Color::Red))); }
                 Line::from(v)
             };
         f.render_widget(Paragraph::new(status), foot);
         if self.help { self.draw_help(f); }
+        if std::env::var_os("NO_COLOR").is_some() { // drop colours, keep symbols; a background (selection, badges) becomes reverse video
+            for c in f.buffer_mut().content.iter_mut() { let rev = c.bg != Color::Reset; c.fg = Color::Reset; c.bg = Color::Reset; if rev { c.modifier |= Modifier::REVERSED; } }
+        }
     }
     /// Problem count + badge colour for a tab (red = errors, yellow = drift/warnings/updates).
     fn badge(&self, t: Tab) -> (usize, Color) {
@@ -154,7 +162,7 @@ impl App {
         Line::from(v)
     }
     fn draw_help(&self, f: &mut Frame) {
-        let keys = [("Tab / Shift+Tab, 1-4", "switch tab"), ("j/k, ↑/↓", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
+        let keys = [("Tab / Shift+Tab, 1-4", "switch tab"), ("j/k, ↑/↓", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
         let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
         let a = f.area();
         let (w, h) = (52.min(a.width), (lines.len() as u16 + 2).min(a.height));
@@ -167,7 +175,7 @@ impl App {
 pub(crate) fn run() -> Result<(), String> {
     let (stacks, ssh) = ops::load(&ops::root())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, table: TableState::default(), tx, rx };
+    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, table: TableState::default(), tx, rx };
     let mut term = ratatui::init();
     let r = looped(&mut term, &mut app);
     ratatui::restore();
@@ -213,6 +221,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
             KeyCode::Esc if !app.filter.is_empty() => { app.filter.clear(); app.table.select(None); }
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
             KeyCode::Char('?') => app.help = true,
+            KeyCode::Char('s') => { app.sort = (app.sort + 1) % 3; app.table.select(None); }
             KeyCode::Char(c @ '1'..='4') => { app.tab = TABS[c as usize - '1' as usize].0; app.table.select(None); app.refresh_if_empty(); }
             KeyCode::Char('g') | KeyCode::Home => app.table.select(Some(0)),
             KeyCode::Char('G') | KeyCode::End => app.table.select(Some(n.saturating_sub(1))),
@@ -245,6 +254,9 @@ fn outdated() -> Result<Vec<Vec<String>>, String> {
 }
 
 /// Status cells: red = broken, yellow = partly down or needs attention, green = fine.
+/// 0 = broken, 1 = needs attention, 2 = fine/neutral (for "problems first" sorting).
+fn severity(c: &str) -> u8 { match color(c).fg { Some(Color::Red) => 0, Some(Color::Yellow) => 1, _ => 2 } }
+
 fn color(c: &str) -> Style {
     let fg = if matches!(c, "ERROR" | "unreachable") || c.starts_with("ERROR") || c.starts_with("unreachable") || c == "not deployed" || c.starts_with("missing") || c.starts_with("extra") { Color::Red }
         else if c == "WARNING" || c.starts_with("differs") { Color::Yellow }
@@ -270,6 +282,11 @@ fn table<'a>(rows: Vec<Vec<String>>, cols: &[&str], width: u16, shave: &[usize])
         let Some(i) = shave.iter().copied().filter(|&i| w[i] > 8).max_by_key(|&i| w[i]) else { break };
         w[i] -= 1;
     }
-    Table::new(rows.into_iter().map(|r| Row::new(r.into_iter().map(|c| { let st = color(&c); Cell::from(sym(&c)).style(st) }))), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
+    Table::new(rows.into_iter().enumerate().map(|(n, r)| Row::new(r.into_iter().enumerate().map(|(i, c)| {
+            let mut st = color(&c);
+            if cols[i] == "host" && !c.is_empty() { st = Style::new().fg([Color::Magenta, Color::LightBlue, Color::LightCyan, Color::LightYellow, Color::LightGreen, Color::LightMagenta][c.bytes().map(usize::from).sum::<usize>() % 6]); }
+            if cols[i] == "tag" && c == "latest" { st = Style::new().fg(Color::Yellow); }
+            Cell::from(sym(&c)).style(st)
+        })).style(if n % 2 == 1 { Style::new().bg(Color::Indexed(235)) } else { Style::new() })), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
         .header(Row::new(cols.iter().map(|c| c.to_uppercase())).style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))).highlight_symbol("▌").row_highlight_style(Style::new().bg(Color::Indexed(238)).add_modifier(Modifier::BOLD)).column_spacing(2)
 }
