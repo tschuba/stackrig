@@ -263,3 +263,27 @@ fn outdated() -> Result<Vec<Vec<String>>, String> {
     let g = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
     Ok(v.iter().map(|r| vec![g(r, "stack"), g(r, "service"), g(r, "image"), g(r, "note")]).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> App {
+        let st = |n: &str| Stack { name: n.into(), host: "h".into(), domains: vec![], auth: vec![], services: vec![] };
+        let (tx, rx) = mpsc::channel();
+        let mut live = Live::new();
+        live.insert("h".into(), BTreeMap::from([("zeta".into(), (1, 1)), ("alpha".into(), (1, 2))]));
+        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, table: TableState::default(), tx, rx }
+    }
+    fn names(a: &App) -> Vec<String> { a.rows().into_iter().map(|r| r[0].clone()).collect() }
+    #[test]
+    fn filter_and_sort() {
+        let mut a = app();
+        assert_eq!(names(&a), ["zeta", "alpha", "mid"]);
+        a.sort = 2;
+        assert_eq!(names(&a), ["alpha", "mid", "zeta"]);
+        a.sort = 1; // problems first: "not deployed" (red) < "1/2 up" (yellow) < "1/1 up"
+        assert_eq!(names(&a), ["mid", "alpha", "zeta"]);
+        a.filter = "AL".into();
+        assert_eq!(names(&a), ["alpha"]);
+    }
+}
