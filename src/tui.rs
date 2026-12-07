@@ -1,9 +1,10 @@
 //! Read-only dashboard: the `strig ls` table and the `strig drift` view (Tab cycles), `/` filter, `r` refreshes from the hosts in the background.
 use crate::ops::{self, Live, Stack};
-use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind}, layout::Constraint, widgets::{Block, BorderType, Borders, Clear}, style::{Modifier, Style}, style::Color, text::{Line, Span}, widgets::{Cell, Row, Table, TableState, Paragraph}, layout::Layout, DefaultTerminal, Frame};
+use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind}, layout::Constraint, widgets::{Block, BorderType, Borders, Clear}, style::{Modifier, Style}, style::Color, text::{Line, Span}, widgets::{TableState, Paragraph}, layout::Layout, DefaultTerminal, Frame};
 use std::{collections::BTreeMap, sync::mpsc, time::Duration};
 
-const ACCENT: Color = Color::Cyan;
+mod widgets;
+use widgets::{ACCENT, severity, table};
 const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
 const DCOLS: [&str; 3] = ["host", "stack", "drift"];
 const CCOLS: [&str; 2] = ["level", "check"];
@@ -261,42 +262,4 @@ fn outdated() -> Result<Vec<Vec<String>>, String> {
     let v: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())?;
     let g = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
     Ok(v.iter().map(|r| vec![g(r, "stack"), g(r, "service"), g(r, "image"), g(r, "note")]).collect())
-}
-
-/// Status cells: red = broken, yellow = partly down or needs attention, green = fine.
-/// 0 = broken, 1 = needs attention, 2 = fine/neutral (for "problems first" sorting).
-fn severity(c: &str) -> u8 { match color(c).fg { Some(Color::Red) => 0, Some(Color::Yellow) => 1, _ => 2 } }
-
-fn color(c: &str) -> Style {
-    let fg = if matches!(c, "ERROR" | "unreachable") || c.starts_with("ERROR") || c.starts_with("unreachable") || c == "not deployed" || c.starts_with("missing") || c.starts_with("extra") { Color::Red }
-        else if c == "WARNING" || c.starts_with("differs") { Color::Yellow }
-        else if c == "restarting" || c == "paused" || c == "created" { Color::Yellow }
-        else if c == "exited" || c == "dead" { Color::Red }
-        else if c == "OK" || c == "FIXED" || c == "running" { Color::Green }
-        else if let Some((r, rest)) = c.strip_suffix(" up").and_then(|x| x.split_once('/')) { if r == rest { Color::Green } else { Color::Yellow } }
-        else { return Style::new() };
-    Style::new().fg(fg)
-}
-
-/// Status symbol in front of coloured cells (also readable without colour).
-fn sym(c: &str) -> String {
-    let s = match color(c).fg { Some(Color::Green) => "● ", Some(Color::Yellow) => "◐ ", Some(Color::Red) => "✖ ", _ => return c.to_string() };
-    format!("{s}{c}")
-}
-
-/// Table sized to `width`: when too wide, the widest of the `shave` columns shrink first (down to 8).
-fn table<'a>(rows: Vec<Vec<String>>, cols: &[&str], width: u16, shave: &[usize]) -> Table<'a> {
-    let mut w: Vec<usize> = (0..cols.len()).map(|i| rows.iter().map(|r| sym(&r[i]).chars().count()).chain([cols[i].len()]).max().unwrap()).collect();
-    let avail = (width as usize).saturating_sub(2 * (cols.len() - 1) + 1);
-    while w.iter().sum::<usize>() > avail {
-        let Some(i) = shave.iter().copied().filter(|&i| w[i] > 8).max_by_key(|&i| w[i]) else { break };
-        w[i] -= 1;
-    }
-    Table::new(rows.into_iter().enumerate().map(|(n, r)| Row::new(r.into_iter().enumerate().map(|(i, c)| {
-            let mut st = color(&c);
-            if cols[i] == "host" && !c.is_empty() { st = Style::new().fg([Color::Magenta, Color::LightBlue, Color::LightCyan, Color::LightYellow, Color::LightGreen, Color::LightMagenta][c.bytes().map(usize::from).sum::<usize>() % 6]); }
-            if cols[i] == "tag" && c == "latest" { st = Style::new().fg(Color::Yellow); }
-            Cell::from(sym(&c)).style(st)
-        })).style(if n % 2 == 1 { Style::new().bg(Color::Indexed(235)) } else { Style::new() })), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
-        .header(Row::new(cols.iter().map(|c| c.to_uppercase())).style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))).highlight_symbol("▌").row_highlight_style(Style::new().bg(Color::Indexed(238)).add_modifier(Modifier::BOLD)).column_spacing(2)
 }
