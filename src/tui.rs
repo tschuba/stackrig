@@ -4,7 +4,7 @@ use ratatui::{crossterm::event::{self, Event, KeyCode, KeyEventKind}, layout::Co
 use std::{collections::BTreeMap, sync::mpsc, time::Duration};
 
 mod widgets;
-use widgets::{ACCENT, severity, table};
+use widgets::{accent, severity, table, toggle_light};
 const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
 const DCOLS: [&str; 3] = ["host", "stack", "drift"];
 const CCOLS: [&str; 2] = ["level", "check"];
@@ -90,7 +90,7 @@ impl App {
         f.render_widget(Line::from(TABS.iter().flat_map(|(t, n)| {
             let (bad, col) = self.badge(*t);
             let label = format!(" {n}{} ", if self.busy(*t) { format!(" {spin}") } else { String::new() });
-            let st = if *t == self.tab { Style::new().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new().add_modifier(Modifier::DIM) };
+            let st = if *t == self.tab { Style::new().fg(Color::Black).bg(accent()).add_modifier(Modifier::BOLD) } else { Style::new().add_modifier(Modifier::DIM) };
             let mut v = vec![Span::styled(label, st)];
             if bad > 0 { v.push(Span::styled(format!(" {bad} "), Style::new().fg(Color::Black).bg(col).add_modifier(Modifier::BOLD))); }
             v.push(Span::raw("  "));
@@ -98,7 +98,7 @@ impl App {
         }).collect::<Vec<_>>()), bar);
         let count = rows.len();
         let title = format!(" {} ({count}) ", TABS.iter().find(|(t, _)| *t == self.tab).unwrap().1);
-        let mut blk = Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(ACCENT)).title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)));
+        let mut blk = Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(accent())).title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)));
         if self.tab == Tab::Stacks { blk = blk.title(self.summary().right_aligned()); }
         let outer = main;
         let main = blk.inner(outer);
@@ -134,13 +134,13 @@ impl App {
         }
         let busy = TABS.iter().any(|(t, _)| self.busy(*t));
         let dim = Style::new().add_modifier(Modifier::DIM);
-        let status = if self.typing { Line::from(vec![Span::styled(" / ", Style::new().fg(Color::Black).bg(ACCENT)), Span::raw(format!(" {}▏ ", self.filter)), Span::styled(format!("{count} matches  Enter apply · Esc clear"), dim)]) }
+        let status = if self.typing { Line::from(vec![Span::styled(" / ", Style::new().fg(Color::Black).bg(accent())), Span::raw(format!(" {}▏ ", self.filter)), Span::styled(format!("{count} matches  Enter apply · Esc clear"), dim)]) }
             else {
                 let mut v = vec![Span::styled(" ? help · / filter · s sort · r refresh · q quit ", dim)];
                 if !self.filter.is_empty() { v.push(Span::styled(format!(" filter: {} ", self.filter), Style::new().fg(Color::Black).bg(Color::Yellow))); }
                 if let Some(t) = self.updated { v.push(Span::styled(format!(" updated {}s ago{} ", t.elapsed().as_secs(), if self.auto { " · auto 30s" } else { "" }), dim)); }
-                if self.sort > 0 { v.push(Span::styled(format!(" sort: {} ", ["", "problems first", "name"][self.sort as usize]), Style::new().fg(Color::Black).bg(ACCENT))); }
-                if busy { v.push(Span::styled(format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }), Style::new().fg(ACCENT))); }
+                if self.sort > 0 { v.push(Span::styled(format!(" sort: {} ", ["", "problems first", "name"][self.sort as usize]), Style::new().fg(Color::Black).bg(accent()))); }
+                if busy { v.push(Span::styled(format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }), Style::new().fg(accent()))); }
                 if !self.errs.is_empty() { v.push(Span::styled(format!("  ✖ unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")), Style::new().fg(Color::Red))); }
                 Line::from(v)
             };
@@ -171,13 +171,13 @@ impl App {
         Line::from(v)
     }
     fn draw_help(&self, f: &mut Frame) {
-        let keys = [("Tab / Shift+Tab, 1-4", "switch tab"), ("j/k, ↑/↓", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
-        let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
+        let keys = [("Tab / Shift+Tab, 1-4", "switch tab"), ("j/k, ↑/↓", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
+        let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
         let a = f.area();
         let (w, h) = (52.min(a.width), (lines.len() as u16 + 2).min(a.height));
         let r = ratatui::layout::Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h);
         f.render_widget(Clear, r);
-        f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(ACCENT)).title(" Keys ")), r);
+        f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::new().fg(accent())).title(" Keys ")), r);
     }
 }
 
@@ -231,6 +231,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
             KeyCode::Esc if !app.filter.is_empty() => { app.filter.clear(); app.table.select(None); }
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
             KeyCode::Char('?') => app.help = true,
+            KeyCode::Char('t') => toggle_light(),
             KeyCode::Char('a') => app.auto = !app.auto,
             KeyCode::Char('s') => { app.sort = (app.sort + 1) % 3; app.table.select(None); }
             KeyCode::Char(c @ '1'..='4') => { app.tab = TABS[c as usize - '1' as usize].0; app.table.select(None); app.refresh_if_empty(); }

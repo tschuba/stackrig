@@ -1,7 +1,13 @@
 //! Pure rendering helpers: status colours/symbols and the width-fitting table.
 use ratatui::{layout::Constraint, style::{Color, Modifier, Style}, widgets::{Cell, Row, Table}};
 
-pub(super) const ACCENT: Color = Color::Cyan;
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) fn toggle_light() { LIGHT.fetch_xor(true, std::sync::atomic::Ordering::Relaxed); }
+fn light() -> bool { LIGHT.load(std::sync::atomic::Ordering::Relaxed) }
+/// Theme colours: cyan/dark greys on dark terminals, blue/light greys on light ones.
+pub(super) fn accent() -> Color { if light() { Color::Blue } else { Color::Cyan } }
+pub(super) fn stripe() -> Color { Color::Indexed(if light() { 254 } else { 235 }) }
+pub(super) fn selected() -> Color { Color::Indexed(if light() { 252 } else { 238 }) }
 
 /// 0 = broken, 1 = needs attention, 2 = fine/neutral (for "problems first" sorting).
 pub(super) fn severity(c: &str) -> u8 { match color(c).fg { Some(Color::Red) => 0, Some(Color::Yellow) => 1, _ => 2 } }
@@ -37,8 +43,8 @@ pub(super) fn table<'a>(rows: Vec<Vec<String>>, cols: &[&str], width: u16, shave
             if cols[i] == "host" && !c.is_empty() { st = Style::new().fg([Color::Magenta, Color::LightBlue, Color::LightCyan, Color::LightYellow, Color::LightGreen, Color::LightMagenta][c.bytes().map(usize::from).sum::<usize>() % 6]); }
             if cols[i] == "tag" && c == "latest" { st = Style::new().fg(Color::Yellow); }
             Cell::from(sym(&c)).style(st)
-        })).style(if n % 2 == 1 { Style::new().bg(Color::Indexed(235)) } else { Style::new() })), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
-        .header(Row::new(cols.iter().map(|c| c.to_uppercase())).style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))).highlight_symbol("▌").row_highlight_style(Style::new().bg(Color::Indexed(238)).add_modifier(Modifier::BOLD)).column_spacing(2)
+        })).style(if n % 2 == 1 { Style::new().bg(stripe()) } else { Style::new() })), w.iter().map(|&x| Constraint::Length(x as u16)).collect::<Vec<_>>())
+        .header(Row::new(cols.iter().map(|c| c.to_uppercase())).style(Style::new().fg(accent()).add_modifier(Modifier::BOLD))).highlight_symbol("▌").row_highlight_style(Style::new().bg(selected()).add_modifier(Modifier::BOLD)).column_spacing(2)
 }
 
 #[cfg(test)]
