@@ -11,19 +11,20 @@ const CCOLS: [&str; 2] = ["level", "check"];
 const OCOLS: [&str; 4] = ["stack", "service", "image", "update"];
 type Cont = Vec<(String, String, String)>;
 enum Msg { Live(String, Result<Cont, String>), Drift(Result<(Vec<ops::Finding>, Vec<(String, String)>), String>), Doctor(Result<Vec<crate::doctor::Line>, String>), Outdated(Result<Vec<Vec<String>>, String>) }
-const TABS: [(Tab, &str); 4] = [(Tab::Stacks, "Stacks"), (Tab::Drift, "Drift"), (Tab::Doctor, "Doctor"), (Tab::Outdated, "Outdated")];
+const HCOLS: [&str; 6] = ["host", "state", "containers", "running", "stacks", "note"];
+const TABS: [(Tab, &str); 5] = [(Tab::Stacks, "Stacks"), (Tab::Drift, "Drift"), (Tab::Doctor, "Doctor"), (Tab::Outdated, "Outdated"), (Tab::Hosts, "Hosts")];
 const GCOLS: [&str; 5] = ["stack", "host", "state", "services", "domains"];
 const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"];
 #[derive(PartialEq, Clone, Copy)]
-enum Tab { Stacks, Drift, Doctor, Outdated }
+enum Tab { Stacks, Drift, Doctor, Outdated, Hosts }
 
 struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, tab_x: Vec<(u16, u16)>, list: ratatui::layout::Rect, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
-    fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS } }
+    fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS, Tab::Hosts => &HCOLS } }
     fn rows(&self) -> Vec<Vec<String>> {
         let f = self.filter.to_lowercase();
-        let all = match self.tab { Tab::Stacks if self.grouped => self.stack_rows(), Tab::Stacks => self.svc_rows(None, &COLS), Tab::Drift => self.drift.clone().unwrap_or_default(), Tab::Doctor => self.doctor.clone().unwrap_or_default(), Tab::Outdated => self.outdated.clone().unwrap_or_default() };
+        let all = match self.tab { Tab::Stacks if self.grouped => self.stack_rows(), Tab::Stacks => self.svc_rows(None, &COLS), Tab::Drift => self.drift.clone().unwrap_or_default(), Tab::Doctor => self.doctor.clone().unwrap_or_default(), Tab::Outdated => self.outdated.clone().unwrap_or_default(), Tab::Hosts => self.host_rows() };
         let mut v: Vec<Vec<String>> = all.into_iter().filter(|r| f.is_empty() || r.iter().any(|c| c.to_lowercase().contains(&f))).collect();
         match self.sort { 1 => v.sort_by_key(|r| r.iter().map(|c| severity(c)).min()), 2 => v.sort_by(|a, b| a[0].to_lowercase().cmp(&b[0].to_lowercase())), _ => {} }
         v
@@ -44,6 +45,14 @@ impl App {
         ops::ls_rows(&stacks, &self.live, &all, false).into_iter().map(|r| {
             let st = if r[ix("service")].is_empty() { String::new() } else { self.svc_state(&r[ix("host")], &r[ix("stack")], &r[ix("service")]) };
             cols.iter().map(|c| if *c == "state" { st.clone() } else { r[ix(c)].clone() }).collect()
+        }).collect()
+    }
+    /// One row per SSH host: reachability, container counts, number of stacks assigned to it.
+    fn host_rows(&self) -> Vec<Vec<String>> {
+        self.ssh.keys().map(|h| {
+            let c = self.conts.get(h);
+            let (state, note) = match self.errs.get(h) { Some(e) => ("unreachable".to_string(), e.clone()), None if c.is_some() => ("OK".into(), String::new()), None if self.querying.contains(h) => ("…".into(), String::new()), None => ("?".into(), String::new()) };
+            vec![h.clone(), state, c.map_or("-".into(), |c| c.len().to_string()), c.map_or("-".into(), |c| c.iter().filter(|x| x.2 == "running").count().to_string()), self.stacks.iter().filter(|s| &s.host == h).count().to_string(), note]
         }).collect()
     }
     fn stack_rows(&self) -> Vec<Vec<String>> {
@@ -81,7 +90,7 @@ impl App {
     fn refresh_if_empty(&mut self) {
         if (self.tab == Tab::Drift && self.drift.is_none()) || (self.tab == Tab::Doctor && self.doctor.is_none()) || (self.tab == Tab::Outdated && self.outdated.is_none()) { self.refresh(); }
     }
-    fn busy(&self, t: Tab) -> bool { match t { Tab::Stacks => !self.querying.is_empty(), Tab::Drift => self.drift_pending, Tab::Doctor => self.doctor_pending, Tab::Outdated => self.outdated_pending } }
+    fn busy(&self, t: Tab) -> bool { match t { Tab::Stacks => !self.querying.is_empty(), Tab::Drift => self.drift_pending, Tab::Doctor => self.doctor_pending, Tab::Outdated => self.outdated_pending, Tab::Hosts => !self.querying.is_empty() } }
     fn draw(&mut self, f: &mut Frame) {
         // frame from the clock: the loop redraws every 100 ms
         let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() / 100) % 10) as usize];
@@ -112,8 +121,8 @@ impl App {
         let mut rows = rows;
         rows.iter_mut().for_each(|r| if self.tab == Tab::Stacks && r.len() > 2 && self.errs.contains_key(&r[1]) { r[2] = "unreachable".into(); });
         if rows.is_empty() {
-            let never = match self.tab { Tab::Drift => self.drift.is_none(), Tab::Doctor => self.doctor.is_none(), Tab::Outdated => self.outdated.is_none(), Tab::Stacks => false };
-            let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches – Esc clears the filter".into() } else if never { "press r to run".into() } else { match self.tab { Tab::Drift => "✔ no drift – everything is in sync", Tab::Outdated => "✔ all images are up to date", Tab::Stacks => "no stacks found", _ => "nothing to show" }.into() };
+            let never = match self.tab { Tab::Drift => self.drift.is_none(), Tab::Doctor => self.doctor.is_none(), Tab::Outdated => self.outdated.is_none(), Tab::Stacks | Tab::Hosts => false };
+            let msg = if self.busy(self.tab) { format!("{spin} running…") } else if !self.filter.is_empty() { "no matches – Esc clears the filter".into() } else if never { "press r to run".into() } else { match self.tab { Tab::Drift => "✔ no drift – everything is in sync", Tab::Outdated => "✔ all images are up to date", Tab::Stacks => "no stacks found", Tab::Hosts => "no hosts configured", _ => "nothing to show" }.into() };
             self.list = Default::default();
             f.render_widget(Paragraph::new(msg).style(Style::new().add_modifier(Modifier::DIM)), main);
         } else if self.tab == Tab::Stacks && self.grouped && (!self.detail || self.table.selected().is_none()) {
@@ -167,6 +176,7 @@ impl App {
             Tab::Drift => (self.drift.as_ref().map_or(0, |d| d.len()), Color::Yellow),
             Tab::Doctor => { let d = self.doctor.as_deref().unwrap_or_default(); (d.iter().filter(|r| !matches!(r[0].as_str(), "OK" | "FIXED")).count(), if d.iter().any(|r| r[0] == "ERROR") { Color::Red } else { Color::Yellow }) }
             Tab::Outdated => (self.outdated.as_ref().map_or(0, |d| d.len()), Color::Yellow),
+            Tab::Hosts => (self.errs.len(), Color::Red),
         }
     }
     /// `12 stacks · 31 services · ● 29 up · ✖ 2 down` from the data loaded so far.
@@ -181,7 +191,7 @@ impl App {
         Line::from(v)
     }
     fn draw_help(&self, f: &mut Frame) {
-        let keys = [("Tab / Shift+Tab, 1-4", "switch tab (or click)"), ("j/k, ↑/↓, wheel", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
+        let keys = [("Tab / Shift+Tab, 1-5", "switch tab (or click)"), ("j/k, ↑/↓, wheel", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
         let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
         let a = f.area();
         let (w, h) = (52.min(a.width), (lines.len() as u16 + 2).min(a.height));
@@ -264,7 +274,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
             KeyCode::Char('t') => toggle_light(),
             KeyCode::Char('a') => app.auto = !app.auto,
             KeyCode::Char('s') => { app.sort = (app.sort + 1) % 3; app.table.select(None); }
-            KeyCode::Char(c @ '1'..='4') => { app.tab = TABS[c as usize - '1' as usize].0; app.table.select(None); app.refresh_if_empty(); }
+            KeyCode::Char(c @ '1'..='5') => { app.tab = TABS[c as usize - '1' as usize].0; app.table.select(None); app.refresh_if_empty(); }
             KeyCode::Char('g') | KeyCode::Home => app.table.select(Some(0)),
             KeyCode::Char('G') | KeyCode::End => app.table.select(Some(n.saturating_sub(1))),
             KeyCode::PageDown => app.table.select(Some((sel + 10).min(n.saturating_sub(1)))),
