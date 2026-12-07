@@ -298,7 +298,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
 
 /// `strig outdated --json` as a subprocess (the update logic prints as it goes; exit 3 = updates found). Queries registries, so it can take a while.
 fn outdated() -> Result<Vec<Vec<String>>, String> {
-    let o = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?).args(["outdated", "--json"]).output().map_err(|e| e.to_string())?;
+    let o = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?).args(["outdated", "--all", "--json"]).output().map_err(|e| e.to_string())?;
     if !matches!(o.status.code(), Some(0 | 3)) { return Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("outdated failed").to_string()); }
     let v: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())?;
     let g = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
