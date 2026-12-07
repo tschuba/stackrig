@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.1.0](https://github.com/tschuba/stackrig/compare/v2.0.0...v2.1.0) (2026-12-07)
+
+
+### Features
+
+* **tui:** auto-refresh toggle and responsive layout ([94fe5b7](https://github.com/tschuba/stackrig/commit/94fe5b719a4c5fd37b47f2a75340cdb107b54ce4))
+* **tui:** dark/light theme toggle ([cee9fb0](https://github.com/tschuba/stackrig/commit/cee9fb0dd4e51c95204f4c56f42328407058f263))
+* **tui:** hosts tab ([7f416e0](https://github.com/tschuba/stackrig/commit/7f416e0d9dfac4af5acb17fc1991c9957d7ac937))
+* **tui:** mouse support (wheel, click tabs and rows) ([3023074](https://github.com/tschuba/stackrig/commit/302307437b3c37b7a11862dcd6abb1fa0a266425))
+* **tui:** sorting, zebra rows, host colours, NO_COLOR, better empty states and host errors ([36b3d96](https://github.com/tschuba/stackrig/commit/36b3d96e9de221df54cf1dd176142582a6638530))
+* **tui:** tab badges, rounded panels, status symbols, help overlay, more navigation keys ([5032a5f](https://github.com/tschuba/stackrig/commit/5032a5fcd708bd817f11f0d12b67c2a2514101a4))
+
+
+### Bug Fixes
+
+* **tui:** outdated tab passes --all ([1155b72](https://github.com/tschuba/stackrig/commit/1155b72dc5bda6ff36064f3373f62f428cc31c2b))
+
 ## [2.0.0](https://github.com/tschuba/stackrig/compare/v1.2.0...v2.0.0) (2026-12-04)
 
 
