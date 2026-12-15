@@ -1,4 +1,4 @@
-//! git/gh helpers for `strig update --commit|--branch|--single-branch|--push|--pr` (plain `git` in the homelab repo).
+//! git/gh helpers for `strig update --commit|--branch|--push|--pr` (plain `git` in the homelab repo).
 use std::{path::Path, process::Command};
 
 fn run(root: &Path, prog: &str, args: &[&str]) -> Result<String, String> {
@@ -17,16 +17,14 @@ pub(crate) fn default_branch(root: &Path) -> Result<String, String> {
         .ok_or("cannot determine the default branch (no origin/HEAD, `gh repo view` failed)".into())
 }
 
-/// Branch flags need: on the default branch, not behind origin, and none of `branches` existing (locally or on origin).
-pub(crate) fn preflight(root: &Path, def: &str, branches: &[String]) -> Result<(), String> {
+/// `--branch`/`--pr` create `branch` from the default branch: it must be checked out, not behind origin, and `branch` must not exist yet (locally or on origin).
+pub(crate) fn preflight(root: &Path, def: &str, branch: &str) -> Result<(), String> {
     let cur = current(root)?;
-    if cur != def { return Err(format!("--branch/--single-branch need the default branch `{def}` checked out (on `{cur}`)")); }
+    if cur != def { return Err(format!("--branch/--pr create a new branch from `{def}`, but `{cur}` is checked out; switch to `{def}`, or use --commit/--push to commit here")); }
     git(root, &["fetch", "origin", def])?;
     if git(root, &["rev-list", "--count", &format!("HEAD..origin/{def}")])? != "0" { return Err(format!("`{def}` is behind origin/{def}; pull first")); }
-    for b in branches {
-        if git(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok() || !git(root, &["ls-remote", "--heads", "origin", b])?.is_empty() {
-            return Err(format!("branch `{b}` already exists"));
-        }
+    if git(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() || !git(root, &["ls-remote", "--heads", "origin", branch])?.is_empty() {
+        return Err(format!("branch `{branch}` already exists; remove it (git branch -D {branch}; git push origin --delete {branch}) or pick another name with --branch=<name>"));
     }
     Ok(())
 }

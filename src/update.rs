@@ -1,4 +1,4 @@
-//! `strig update`: newer tags / digest pinning / update with pre-pull, Ansible deploy and health check. Git stays the truth: only compose.yml images change.
+//! `strig update`: newer tags / digest pinning / update (files + git only; deploying is `strig deploy`). Git stays the truth: only compose.yml images change.
 use crate::{coolify::run_on, ops};
 use serde_json::Value;
 use std::process::Command;
@@ -242,33 +242,6 @@ fn choose(who: &str, img: &str, proposal: Option<&str>, note: &str) -> Result<Op
     }
 }
 
-// ---- health ----
-
-/// Healthy = every container healthy (or running without restarts / exited 0 if it has no healthcheck) for `min` seconds; error after `max`.
-fn health(t: &str, n: &str, min: u64, max: u64, poll: u64) -> Result<(), String> {
-    let cmd = r#"for c in $(docker ps -aq --filter label=com.docker.compose.project=__N__); do docker inspect --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' $c; done"#.replace("__N__", n);
-    let start = std::time::Instant::now();
-    let mut shown = 0;
-    let mut first: std::collections::BTreeMap<String, String> = Default::default();
-    loop {
-        let o = run_on(t, &cmd)?;
-        let mut bad = vec![];
-        for l in o.lines() {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            let [name, st, code, rc, h] = f[..] else { continue };
-            let rc0 = first.entry(name.into()).or_insert(rc.into()).clone();
-            let ok = match (h, st) { ("healthy", _) => true, ("-", "running") => rc == rc0, ("-", "exited") => code == "0", _ => false };
-            if !ok { bad.push(format!("{name} ({st}, health {h}, restarts {rc})")); }
-        }
-        if o.trim().is_empty() { bad.push("no containers".into()); }
-        let el = start.elapsed().as_secs();
-        if bad.is_empty() && el >= min { return Ok(()); }
-        if el >= max { return Err(format!("{n}: not healthy after {max} s: {}", bad.join(", "))); }
-        if !bad.is_empty() && el / 15 > shown { shown = el / 15; println!("{n:14} [4/4] health  waiting ({el} s): {}", bad.join(", ")); }
-        std::thread::sleep(std::time::Duration::from_secs(poll));
-    }
-}
-
 // ---- command ----
 
 /// `*` matches any run of characters (also `/`); everything else literally
@@ -291,22 +264,19 @@ pub(crate) struct Sel {
 #[derive(clap::Args)]
 pub(crate) struct Git {
     #[arg(long)] commit: bool,
-    #[arg(long, conflicts_with = "single_branch")] branch: bool,
-    /// `--single-branch` or `--single-branch=<name>`
-    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")] single_branch: Option<String>,
+    /// `--branch` or `--branch=<name>`
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "")] branch: Option<String>,
     #[arg(long)] push: bool,
     #[arg(long)] pr: bool,
 }
 
-/// `strig update`: bump fixed tags (and optionally deploy).
+/// `strig update`: bump fixed tags (files and git only).
 #[derive(clap::Args)]
 pub(crate) struct UpdateArgs {
     #[command(flatten)] sel: Sel,
     #[command(flatten)] git: Git,
     #[arg(short, long)] interactive: bool,
-    #[arg(long)] deploy: bool,
     #[arg(long)] major: bool,
-    #[arg(short, long)] yes: bool,
 }
 
 /// `strig outdated`: read-only listing of newer tags.
@@ -328,7 +298,7 @@ pub(crate) struct PinArgs {
     #[command(flatten)] git: Git,
 }
 
-struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, dep: bool, outdated: bool, deployed: bool, major: bool, yes: bool, name: Option<String>, single: Option<String>, single_on: bool, branch: bool, pr: bool, push: bool, commit: bool, json: bool }
+struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, outdated: bool, deployed: bool, major: bool, name: Option<String>, branch: bool, bname: Option<String>, pr: bool, push: bool, commit: bool, json: bool }
 
 impl Opts {
     fn new(sel: Sel, git: Git, mode: Mode) -> Result<Opts, i32> {
@@ -337,14 +307,13 @@ impl Opts {
     fn check(sel: Sel, git: Git, mode: Mode) -> Result<Opts, String> {
         // `--include db` means `*/db`
         let pat = |v: Vec<String>| v.into_iter().map(|v| if v.contains('/') { v } else { format!("*/{v}") }).collect::<Vec<_>>();
-        let single = git.single_branch.clone().filter(|n| !n.is_empty());
-        let single_on = git.single_branch.is_some();
-        let (branch, pr, name) = (git.branch, git.pr, sel.stack);
+        // --pr => --branch + --push; --push and --branch => --commit
+        let (pr, name) = (git.pr, sel.stack);
+        let branch = git.branch.is_some() || pr;
         let push = git.push || pr;
-        let commit = git.commit || branch || single_on;
-        if single_on && name.is_some() { return Err("--single-branch needs --all (for one stack use --branch)".into()); }
-        if push && !branch && !single_on { return Err(format!("--push/--pr need --branch or --single-branch, e.g. strig {} {}{}", if mode == Mode::Pin { "pin" } else { "update" }, name.as_deref().map_or("--all --single-branch".into(), |n| format!("--branch {n}")), if pr { " --pr" } else { " --push" })); }
-        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, dep: false, outdated: false, deployed: false, major: false, yes: false, name, single, single_on, branch, pr, push, commit, json: false })
+        let commit = git.commit || push || branch;
+        let bname = git.branch.filter(|n| !n.is_empty());
+        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, outdated: false, deployed: false, major: false, name, branch, bname, pr, push, commit, json: false })
     }
 }
 
@@ -360,19 +329,19 @@ fn today() -> String {
 }
 
 pub(crate) fn update(a: UpdateArgs) -> Result<i32, String> {
-    let UpdateArgs { sel, git, interactive, deploy, major, yes } = a;
-    match Opts::new(sel, git, Mode::Update) { Ok(o) => run(Opts { inter: interactive, dep: deploy, major, yes, ..o }), Err(c) => Ok(c) }
+    let UpdateArgs { sel, git, interactive, major } = a;
+    match Opts::new(sel, git, Mode::Update) { Ok(o) => run(Opts { inter: interactive, major, ..o }), Err(c) => Ok(c) }
 }
 
 pub(crate) fn outdated(a: OutdatedArgs) -> Result<i32, String> {
-    let git = Git { commit: false, branch: false, single_branch: None, push: false, pr: false };
+    let git = Git { commit: false, branch: None, push: false, pr: false };
     match Opts::new(a.sel, git, Mode::Check) { Ok(o) => run(Opts { outdated: !a.full, deployed: a.deployed, major: a.major, json: a.json, ..o }), Err(c) => Ok(c) }
 }
 
 pub(crate) fn pin(a: PinArgs) -> Result<i32, String> { Opts::new(a.sel, a.git, Mode::Pin).map_or_else(Ok, run) }
 
 fn run(o: Opts) -> Result<i32, String> {
-    let Opts { inc, exc, mode, inter, dep, outdated, deployed, major, yes, name, single, single_on, branch, pr, push, commit, json } = o;
+    let Opts { inc, exc, mode, inter, outdated, deployed, major, name, branch, bname, pr, push, commit, json } = o;
     let name = name.as_deref();
     let root = ops::root();
     let (stacks, ssh) = ops::load(&root)?;
@@ -389,12 +358,10 @@ fn run(o: Opts) -> Result<i32, String> {
     let (mut n_upd, mut n_stk, mut n_lat, mut n_maj, mut n_skp) = (0, 0, 0, 0, 0); // for the --outdated summary
     let mut n_hint = 0;
     let date = today();
-    let shared = single_on.then(|| single.clone().unwrap_or(format!("strig/update-{date}")));
-    let def = if branch || single_on { Some(crate::gitops::default_branch(&root)?) } else { None };
-    if let Some(d) = &def {
-        let names: Vec<String> = match &shared { Some(b) => vec![b.clone()], None => targets.iter().map(|s| format!("strig/update-{}-{date}", s.name)).collect() };
-        crate::gitops::preflight(&root, d, &names)?;
-    }
+    // one branch per run: `strig/update-<stack>-<date>` for one stack, `strig/update-<date>` for --all, or --branch=<name>
+    let branch_name = branch.then(|| bname.clone().unwrap_or_else(|| match name { Some(n) => format!("strig/update-{n}-{date}"), None => format!("strig/update-{date}") }));
+    let def = if branch { Some(crate::gitops::default_branch(&root)?) } else { None };
+    if let (Some(d), Some(b)) = (&def, &branch_name) { crate::gitops::preflight(&root, d, b)?; }
     // one header for all stacks, so the columns are sized over every stack first
     let (mut gw, mut gwi, mut ghdr) = (7, 5, false);
     {
@@ -405,7 +372,9 @@ fn run(o: Opts) -> Result<i32, String> {
         }
     }
     let mut rows: Vec<Value> = vec![];
-    let mut on_shared = false; // the shared branch is created lazily, at the first stack with changes
+    let mut on_branch = false; // the branch is created lazily, at the first stack with changes
+    let mut done: Vec<(String, String)> = vec![]; // (stack, notes) per commit
+    let mut skipped: Vec<(String, String)> = vec![]; // (stack, reason)
     for s in targets {
         let want = |sv: &str| want0(&s.name, sv);
         let dir = root.join("stacks").join(&s.name);
@@ -470,7 +439,7 @@ fn run(o: Opts) -> Result<i32, String> {
         if n_upd > upd0 { n_stk += 1; }
         if header && !inter { ghdr = true; }
         if quit { eprintln!("aborted, {} not written", s.name); return Ok(1); }
-        if errs > 0 { rc = 1; if mode != Mode::Check { eprintln!("{}: skipped", s.name); } continue; }
+        if errs > 0 { rc = 1; if mode != Mode::Check { eprintln!("{}: skipped", s.name); skipped.push((s.name.clone(), "errors while resolving images".into())); } continue; }
         // one value per variable: changed only if every image using it agrees
         let mut set: Vec<(String, String)> = vec![];
         for (n, _) in &chg {
@@ -487,73 +456,36 @@ fn run(o: Opts) -> Result<i32, String> {
         let mut changed: Vec<String> = vec![];
         if !set.is_empty() { changed.push(rel(&dir.join(".env"))); }
         if new != text { changed.push(rel(&file)); }
-        let (mut own, mut committed) = (None::<String>, false);
         if commit && files {
-            if crate::gitops::dirty(&root, &changed)? { eprintln!("{}: {} has uncommitted changes, skipped", s.name, changed.join(", ")); rc = 1; continue; }
-            if branch { let b = format!("strig/update-{}-{date}", s.name); crate::gitops::git(&root, &["switch", "-c", &b])?; own = Some(b); }
-            else if let (Some(b), false) = (&shared, on_shared) { crate::gitops::git(&root, &["switch", "-c", b])?; on_shared = true; }
+            if crate::gitops::dirty(&root, &changed)? { eprintln!("{}: {} has uncommitted changes, skipped", s.name, changed.join(", ")); skipped.push((s.name.clone(), format!("{} has uncommitted changes", changed.join(", ")))); rc = 1; continue; }
+            if let (Some(b), false) = (&branch_name, on_branch) { crate::gitops::git(&root, &["switch", "-c", b])?; on_branch = true; }
         }
         if !set.is_empty() {
             for (n, v) in &set { envt = env_set(&envt, n, v); }
             env_write(&root, &dir, &envt, enc)?;
-            println!("{:14} [1/4] files   {} written ({}; review and commit)", s.name, dir.join(".env").display(), set.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(", "));
+            println!("{:14} files   {} written ({})", s.name, dir.join(".env").display(), set.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(", "));
         }
-        if new != text { std::fs::write(&file, &new).map_err(|e| e.to_string())?; println!("{:14} [1/4] files   {} written (review and commit)", s.name, file.display()); }
+        if new != text { std::fs::write(&file, &new).map_err(|e| e.to_string())?; println!("{:14} files   {} written", s.name, file.display()); }
         let title = format!("chore({}): {}", s.name, if mode == Mode::Pin { "pin image digests" } else { "update images" });
         if commit && files {
-            crate::gitops::commit(&root, &changed, &format!("{title}\n\n{}", notes.join("\n")))?;
-            committed = true;
+            crate::gitops::commit(&root, &changed, &format!("{title}\n\n{}", notes.join("\n"))).map_err(|e| format!("{}: commit failed ({e}); the files stay written", s.name))?;
+            done.push((s.name.clone(), notes.join("\n")));
             println!("{:14} committed: {title}", s.name);
         }
-        let rc0 = rc;
-        'done: {
-        if mode == Mode::Pin { break 'done; }
-        // safety: without --deploy (or -i, which asks) nothing touches the host
-        if !dep && !inter { println!("{:14} {fl}, NOT deployed; run: strig deploy {} (or update with --deploy)", s.name, s.name); break 'done; }
-        let t = ssh.get(&s.host).ok_or(format!("no ssh target for host {}", s.host))?;
-        let mut imgs = vec![];
-        map_images(&new, |sv, i| { if want(sv) { match split_var(i) { Some(v) => if let Some(c) = env_get(&envt, v.name).or(v.def.map(String::from)) { imgs.push(format!("{}{c}{}", v.pre, v.post)); }, None if !i.contains('$') => imgs.push(i.to_string()), _ => {} } } None });
-        imgs.sort(); imgs.dedup(); // services sharing an image are pulled once
-        println!("{:14} plan: on {t}: pull {} image(s), ansible-playbook --limit {} -e only={}, health check up to 120 s", s.name, imgs.len(), s.host, s.name);
-        // --deploy on a terminal asks first (the plan is shown above); scripts (no TTY) and -y/--yes go straight on
-        if dep && !inter && !yes && std::io::IsTerminal::is_terminal(&std::io::stdin()) && !matches!(ask(&format!("{}: deploy now? [Y/n]: ", s.name)).as_str(), "" | "y" | "Y") { println!("{:14} {fl}, NOT deployed", s.name); break 'done; }
-        if inter && !dep && !matches!(ask(&format!("{}: deploy now? [Y/n]: ", s.name)).as_str(), "" | "y" | "Y") { println!("{:14} {fl}, NOT deployed", s.name); break 'done; }
-        for (n, i) in imgs.iter().enumerate() {
-            println!("{:14} [2/4] pull    {i} ({}/{})", s.name, n + 1, imgs.len());
-            let t0 = std::time::Instant::now();
-            match run_on(t, &format!("docker pull '{i}'")) {
-                Ok(_) => println!("{:14} [2/4] pull    done ({} s)", s.name, t0.elapsed().as_secs()),
-                Err(e) => eprintln!("{}: pull {i} failed: {}", s.name, e.lines().last().unwrap_or("")),
-            }
-        }
-        println!("{:14} [3/4] deploy  ansible-playbook --limit {} -e only={}", s.name, s.host, s.name);
-        let c = ops::deploy(Some(&s.name), None, false, false, &[])?;
-        if c != 0 { eprintln!("{}: {fl}, deploy FAILED (exit {c}); roll back with git revert and `strig deploy {}`", s.name, s.name); rc = 1; break 'done; }
-        println!("{:14} [4/4] health  waiting (max 120 s)", s.name);
-        let t0 = std::time::Instant::now();
-        match health(t, &s.name, 10, 120, 5) {
-            Ok(()) => println!("{:14} [4/4] health  healthy ({} s)\n{:14} {fl}, deployed, healthy", s.name, t0.elapsed().as_secs(), s.name),
-            Err(e) => { eprintln!("{e}\n{}: {fl}, deployed, NOT healthy; roll back: git revert, then `strig deploy {}`", s.name, s.name); rc = 1; }
-        }
-        }
-        // only a tested state is published (a failed deploy/health check leaves the commit local)
-        if let (Some(b), Some(d)) = (&own, &def) {
-            if push && committed && rc == rc0 {
-                crate::gitops::push(&root, b)?;
-                println!("{:14} pushed {b}", s.name);
-                if pr { println!("{:14} PR: {}", s.name, crate::gitops::pr(&root, d, b, &title, &notes.join("\n"))?); }
-            }
-            crate::gitops::git(&root, &["switch", d])?;
-        }
+        if files && mode != Mode::Pin { println!("{:14} {fl}, NOT deployed; run: strig deploy {} --wait", s.name, s.name); }
     }
-    if let (true, Some(b), Some(d)) = (on_shared, &shared, &def) {
-        if push && rc == 0 {
-            crate::gitops::push(&root, b)?;
-            println!("pushed {b}");
-            if pr { println!("PR: {}", crate::gitops::pr(&root, d, b, "chore: update images", &format!("Updated by `strig update --all --single-branch`; one commit per stack."))?); }
+    if push && !done.is_empty() {
+        let cur = crate::gitops::current(&root)?;
+        crate::gitops::push(&root, &cur).map_err(|e| format!("{e}\ncommits stay local on `{cur}`; retry: git push -u origin {cur}"))?;
+        println!("pushed {cur}");
+        if let (true, Some(d)) = (pr, &def) {
+            let what = if mode == Mode::Pin { "pin image digests" } else { "update images" };
+            let title = match name { Some(n) => format!("chore({n}): {what}"), None => format!("chore: {what}") };
+            let mut body = if done.len() == 1 { done[0].1.clone() } else { done.iter().map(|(s, n)| format!("### {s}\n{n}")).collect::<Vec<_>>().join("\n\n") };
+            if !skipped.is_empty() { body += &format!("\n\nSkipped:\n{}", skipped.iter().map(|(s, r)| format!("- {s}: {r}")).collect::<Vec<_>>().join("\n")); }
+            println!("PR: {}", crate::gitops::pr(&root, d, &cur, &title, &body).map_err(|e| format!("{e}\nthe branch `{cur}` is pushed; open the PR by hand: gh pr create --base {d} --head {cur}"))?);
         }
-        crate::gitops::git(&root, &["switch", d])?;
-    }
+    } else if push { eprintln!("nothing committed, not pushed"); }
     if json { println!("{}", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?); return Ok(if rc == 0 && n_upd > 0 { 3 } else { rc }); }
     let mut extra = vec![];
     if n_maj > 0 { extra.push(format!("{n_maj} with major update (use --major)")); }
@@ -604,28 +536,5 @@ mod tests {
         let t = "services:\n  a:\n    image: x:1\n  # c\n  \"b\":\n    image: y:1\nvolumes:\n  v: {}\n";
         map_images(t, |s, i| { seen.push((s.to_string(), i.to_string())); None });
         assert_eq!(seen, [("a".to_string(), "x:1".to_string()), ("b".into(), "y:1".into())]);
-    }
-    #[test]
-    fn health_with_fake_docker() {
-        let d = std::env::temp_dir().join(format!("strig-health-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let dk = d.join("docker");
-        // `ps` lists one id per stack name; `inspect` prints the state line stored in a file named after the stack
-        std::fs::write(&dk, format!("#!/bin/sh\ncase \"$1\" in ps) echo c;; inspect) cat '{}'/state;; esac\n", d.display())).unwrap();
-        std::fs::set_permissions(&dk, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        // shortcut: PATH is process-wide; this is the only test touching it
-        unsafe { std::env::set_var("PATH", format!("{}:{}", d.display(), std::env::var("PATH").unwrap())); }
-        let st = |l: &str| std::fs::write(d.join("state"), format!("{l}\n")).unwrap();
-        st("/a running 0 0 healthy");
-        assert!(health("local", "a", 0, 3, 1).is_ok());
-        st("/a running 0 0 -");
-        assert!(health("local", "a", 0, 3, 1).is_ok());
-        st("/a running 0 0 starting");
-        assert!(health("local", "a", 0, 2, 1).unwrap_err().contains("starting"));
-        st("/a exited 1 0 -");
-        assert!(health("local", "a", 0, 2, 1).unwrap_err().contains("exited"));
-        st("");
-        assert!(health("local", "a", 0, 2, 1).unwrap_err().contains("no containers"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

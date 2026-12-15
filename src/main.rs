@@ -71,7 +71,7 @@ fn main() {
         Update(a) => update::update(a),
         Outdated(a) => update::outdated(a),
         Pin(a) => update::pin(a),
-        Deploy { host, stack, pull, remove_orphans, ansible } => ops::deploy(stack.as_deref(), host.as_deref(), pull, remove_orphans, &ansible),
+        Deploy { host, stack, pull, remove_orphans, wait, ansible } => ops::deploy(stack.as_deref(), host.as_deref(), pull, remove_orphans, wait, &ansible),
         New { name, host, auth, c } => newstack::new(&name, &host, auth, &c).map(|_| 0),
         Add { stack, service, c } => newstack::add(&stack, &service, &c).map(|_| 0),
         Domain { op, stack, domain, dry_run } => domain::domain(matches!(op, cli::DomainOp::Add), &stack, &domain, dry_run).map(|_| 0),

@@ -67,7 +67,7 @@ pub(crate) enum Cmd {
     /// Leave Coolify: import, move, proxy (incl. route)
     #[command(subcommand)]
     Coolify(Coolify),
-    /// Bump image tags of a stack (pull, deploy, health check)
+    /// Bump image tags of a stack (files and git only; deploy with `strig deploy`)
     Update(crate::update::UpdateArgs),
     /// List newer image tags (read-only; exit 3 if there are any)
     Outdated(crate::update::OutdatedArgs),
@@ -82,6 +82,8 @@ pub(crate) enum Cmd {
         stack: Option<String>,
         #[arg(long)] pull: bool,
         #[arg(long)] remove_orphans: bool,
+        /// After Ansible, wait up to 120 s until the stack's containers are healthy (needs a stack)
+        #[arg(long)] wait: bool,
         #[arg(allow_hyphen_values = true)] ansible: Vec<String>,
     },
 }

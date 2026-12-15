@@ -79,7 +79,7 @@ fn confirm(name: &str, yes: bool) -> Result<(), String> {
         let _ = std::io::stdin().read_line(&mut l);
         if !l.trim().eq_ignore_ascii_case("y") { println!("not deployed; run `strig deploy {name}` when ready"); return Ok(()); }
     }
-    match ops::deploy(Some(name), None, false, false, &[])? { 0 => Ok(()), c => Err(format!("deploy failed (exit {c})")) }
+    match ops::deploy(Some(name), None, false, false, false, &[])? { 0 => Ok(()), c => Err(format!("deploy failed (exit {c})")) }
 }
 
 fn write_env(root: &Path, dir: &Path, text: &str) -> Result<(), String> {

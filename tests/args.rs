@@ -71,7 +71,7 @@ fn completions_cover_every_command_and_update_options() {
         let o = strig(&["completions", sh]);
         assert!(o.status.success(), "{sh}: {}", err(&o));
         let t = String::from_utf8_lossy(&o.stdout);
-        for w in ["render", "drift", "coolify", "single-branch", "remove-orphans", "trust"] { assert!(t.contains(w), "{sh} misses {w}"); }
+        for w in ["render", "drift", "coolify", "branch", "remove-orphans", "wait", "trust"] { assert!(t.contains(w), "{sh} misses {w}"); }
     }
     usage_errors(&[(&["completions", "nope"], "possible values")]);
 }

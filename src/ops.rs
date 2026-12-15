@@ -197,7 +197,8 @@ pub(crate) fn drift(json: bool) -> Result<usize, String> {
 }
 
 /// `strig deploy <stack>|--host <host> [ansible-playbook flags]`: the only deploy path stays Ansible.
-pub(crate) fn deploy(stack: Option<&str>, host: Option<&str>, pull: bool, orphans: bool, extra: &[String]) -> Result<i32, String> {
+pub(crate) fn deploy(stack: Option<&str>, host: Option<&str>, pull: bool, orphans: bool, wait: bool, extra: &[String]) -> Result<i32, String> {
+    if wait && stack.is_none() { return Err("--wait needs a stack (not --host)".into()); }
     let host = match (host, stack) {
         (Some(h), _) => h.to_string(),
         (None, Some(n)) => load(&root())?.0.iter().find(|s| s.name == n).ok_or(format!("unknown stack `{n}` (not in any host_vars)"))?.host.clone(),
@@ -208,13 +209,76 @@ pub(crate) fn deploy(stack: Option<&str>, host: Option<&str>, pull: bool, orphan
     if let Some(n) = stack { c.arg("-e").arg(format!("only={n}")); }
     if pull { c.args(["-e", "pull_always=true"]); }
     if orphans { c.args(["-e", "remove_orphans=true"]); }
-    Ok(c.args(extra).status().map_err(|e| format!("ansible-playbook: {e}"))?.code().unwrap_or(1))
+    let rc = c.args(extra).status().map_err(|e| format!("ansible-playbook: {e}"))?.code().unwrap_or(1);
+    if rc != 0 || !wait { return Ok(rc); }
+    let n = stack.unwrap();
+    let (st, ssh) = load(&root())?;
+    let h = &st.iter().find(|s| s.name == n).ok_or(format!("unknown stack `{n}`"))?.host;
+    let t = ssh.get(h).ok_or(format!("no ssh target for host {h}"))?;
+    println!("{n:14} health  waiting (max 120 s)");
+    let t0 = std::time::Instant::now();
+    // STRIG_WAIT_SECS="<min>,<max>,<poll>" overrides the 10/120/5 s defaults (used by the tests)
+    let (mn, mx, po) = std::env::var("STRIG_WAIT_SECS").ok().and_then(|v| { let p: Vec<u64> = v.split(',').filter_map(|x| x.parse().ok()).collect(); (p.len() == 3).then(|| (p[0], p[1], p[2])) }).unwrap_or((10, 120, 5));
+    match health(t, n, mn, mx, po) {
+        Ok(()) => { println!("{n:14} healthy ({} s)", t0.elapsed().as_secs()); Ok(0) }
+        Err(e) => { eprintln!("{e}"); Ok(1) }
+    }
+}
+
+/// Healthy = every container healthy (or running without restarts / exited 0 if it has no healthcheck) for `min` seconds; error after `max`.
+pub(crate) fn health(t: &str, n: &str, min: u64, max: u64, poll: u64) -> Result<(), String> {
+    let cmd = r#"for c in $(docker ps -aq --filter label=com.docker.compose.project=__N__); do docker inspect --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' $c; done"#.replace("__N__", n);
+    let start = std::time::Instant::now();
+    let mut shown = 0;
+    let mut first: BTreeMap<String, String> = Default::default();
+    loop {
+        let o = run_on(t, &cmd)?;
+        let mut bad = vec![];
+        for l in o.lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let [name, st, code, rc, h] = f[..] else { continue };
+            let rc0 = first.entry(name.into()).or_insert(rc.into()).clone();
+            // a one-shot container that exited 0 is fine; its (inherited image) healthcheck status is stale after exit
+            let ok = match (h, st) { (_, "exited") => code == "0", ("healthy", _) => true, ("-", "running") => rc == rc0, _ => false };
+            if !ok { bad.push(format!("{name} ({st}, health {h}, restarts {rc})")); }
+        }
+        if o.trim().is_empty() { bad.push("no containers".into()); }
+        let el = start.elapsed().as_secs();
+        if bad.is_empty() && el >= min { return Ok(()); }
+        if el >= max { return Err(format!("{n}: not healthy after {max} s: {}", bad.join(", "))); }
+        if !bad.is_empty() && el / 15 > shown { shown = el / 15; println!("{n:14} health  waiting ({el} s): {}", bad.join(", ")); }
+        std::thread::sleep(std::time::Duration::from_secs(poll));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn y(s: &str) -> Value { serde_saphyr::from_str(s).unwrap() }
+    #[test]
+    fn health_with_fake_docker() {
+        let d = std::env::temp_dir().join(format!("strig-health-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let dk = d.join("docker");
+        std::fs::write(&dk, format!("#!/bin/sh\ncase \"$1\" in ps) echo c;; inspect) cat '{}'/state;; esac\n", d.display())).unwrap();
+        std::fs::set_permissions(&dk, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // shortcut: PATH is process-wide; this is the only test touching it
+        unsafe { std::env::set_var("PATH", format!("{}:{}", d.display(), std::env::var("PATH").unwrap())); }
+        let st = |l: &str| std::fs::write(d.join("state"), format!("{l}\n")).unwrap();
+        st("/a running 0 0 healthy");
+        assert!(health("local", "a", 0, 3, 1).is_ok());
+        st("/a running 0 0 -");
+        assert!(health("local", "a", 0, 3, 1).is_ok());
+        st("/a running 0 0 starting");
+        assert!(health("local", "a", 0, 2, 1).unwrap_err().contains("starting"));
+        st("/a exited 0 0 unhealthy");
+        assert!(health("local", "a", 0, 2, 1).is_ok());
+        st("/a exited 1 0 -");
+        assert!(health("local", "a", 0, 2, 1).unwrap_err().contains("exited"));
+        st("");
+        assert!(health("local", "a", 0, 2, 1).unwrap_err().contains("no containers"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn tag_and_auth() {
         assert_eq!(services(&y("services:\n b: {image: 'localhost:5000/z'}\n a: {image: 'ghcr.io/x/y:1.2@sha256:ab', labels: ['traefik.x.rule=Host(`h.org`) && PathPrefix(`/`)', 'o=Host(`a.org`, `b.org`)']}\n c: {image: nginx}")),

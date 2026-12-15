@@ -173,8 +173,8 @@ fn plain_update_changes_files_but_does_not_deploy() {
     let e = Env::new("nodeploy");
     let o = e.run(&["a"], "");
     let s = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(e.compose().contains("o/x:1.1.0") && s.contains("NOT deployed") && !s.contains("[2/4]"), "{s}{}", err(&o));
-    assert_eq!(e.run(&["outdated", "--deploy", "a"], "").status.code(), Some(2));
+    assert!(e.compose().contains("o/x:1.1.0") && s.contains("NOT deployed") && !s.contains("[2/4]") && s.contains("strig deploy a --wait"), "{s}{}", err(&o));
+    for f in ["--deploy", "-y", "--single-branch"] { assert_eq!(e.run(&["a", f], "").status.code(), Some(2), "{f}"); }
 }
 
 fn git(e: &Env, a: &[&str]) -> String {
@@ -197,23 +197,25 @@ fn repo(name: &str) -> Env {
 #[test]
 fn stack_selection_is_exact() {
     let e = Env::new("sel");
-    for args in [&["outdated"][..], &["outdated", "--all", "a"], &["a", "--single-branch"], &["--all", "--branch", "--single-branch"], &["a", "--push"], &["outdated", "a", "--commit"]] {
+    for args in [&["outdated"][..], &["outdated", "--all", "a"], &["outdated", "a", "--commit"]] {
         assert_eq!(e.run(args, "").status.code(), Some(2), "{args:?}");
     }
 }
 
 #[test]
-fn branch_commits_on_own_branch_and_returns() {
+fn branch_commits_on_own_branch_and_stays() {
     let e = repo("branch");
     let o = e.run(&["a", "--branch"], "");
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
-    assert!(e.compose().contains("o/x:1.0.0"), "default branch untouched");
     let b = git(&e, &["branch", "--list", "strig/update-a-*", "--format=%(refname:short)"]);
     assert!(b.starts_with("strig/update-a-"), "{b}");
+    assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), b, "stays on the new branch");
+    assert_eq!(git(&e, &["show", "main:stacks/a/compose.yml"]).contains("o/x:1.0.0"), true, "default branch untouched");
     assert!(git(&e, &["log", "-1", "--format=%B", &b]).starts_with("chore(a): update images\n\n- x: 1.0.0 -> 1.1.0"));
-    // same day again: the branch exists
-    assert!(err(&e.run(&["a", "--branch"], "")).contains("already exists"));
+    // same day again: the branch exists (checked from the default branch)
+    git(&e, &["switch", "-q", "main"]);
+    let o = e.run(&["a", "--branch"], "");
+    assert!(err(&o).contains("already exists") && err(&o).contains("git branch -D"), "{}", err(&o));
 }
 
 #[test]
@@ -233,6 +235,12 @@ fn push_pushes_the_branch() {
     let e = repo("push");
     assert!(e.run(&["a", "--branch", "--push"], "").status.success());
     assert!(git(&e, &["ls-remote", "--heads", "origin"]).contains("strig/update-a-"));
+    // --push alone implies --commit and pushes the current branch, with no branch checks
+    let e = repo("push-only");
+    git(&e, &["switch", "-qc", "mine"]);
+    assert!(e.run(&["a", "--push"], "").status.success());
+    assert!(git(&e, &["ls-remote", "--heads", "origin", "mine"]).contains("mine"));
+    assert!(git(&e, &["log", "-1", "--format=%s"]).starts_with("chore(a): update images"));
 }
 
 fn fake(e: &Env, name: &str, body: &str) {
@@ -249,7 +257,7 @@ fn fake_host(e: &Env, ansible_rc: i32) {
 }
 
 #[test]
-fn single_branch_has_one_commit_per_stack_and_pr_uses_default_base() {
+fn all_branch_has_one_commit_per_stack_and_pr_uses_default_base() {
     let e = repo("single");
     // second stack
     fs::create_dir_all(e.root.join("stacks/b")).unwrap();
@@ -257,9 +265,9 @@ fn single_branch_has_one_commit_per_stack_and_pr_uses_default_base() {
     fs::write(e.root.join("host_vars/pi/stacks.yml"), "stacks:\n  - a\n  - b\n").unwrap();
     git(&e, &["add", "."]); git(&e, &["commit", "-qm", "b"]); git(&e, &["push", "-q"]);
     fake(&e, "gh", "echo \"$@\" > \"$(dirname \"$0\")/gh.args\"; echo https://example/pr/1");
-    let o = e.run(&["--all", "--single-branch=strig/custom", "--pr"], "");
+    let o = e.run(&["--all", "--branch=strig/custom", "--pr"], "");
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+    assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), "strig/custom");
     assert_eq!(git(&e, &["rev-list", "--count", "main..strig/custom"]), "2");
     assert!(git(&e, &["ls-remote", "--heads", "origin", "strig/custom"]).contains("strig/custom"));
     let a = fs::read_to_string(e.root.join("bin/gh.args")).unwrap();
@@ -277,20 +285,23 @@ fn pin_commit_message() {
 }
 
 #[test]
-fn push_after_deploy_only_when_healthy() {
-    let e = repo("deploy-ok");
-    fake_host(&e, 0);
-    let o = e.run(&["a", "--deploy", "--branch", "--push"], "");
-    assert!(o.status.success(), "{}{}", err(&o), String::from_utf8_lossy(&o.stdout));
+fn pr_implies_branch_and_push() {
+    let e = repo("pr-implied");
+    fake(&e, "gh", "echo https://example/pr/1");
+    let o = e.run(&["a", "--pr"], "");
+    assert!(o.status.success(), "{}", err(&o));
     assert!(git(&e, &["ls-remote", "--heads", "origin"]).contains("strig/update-a-"));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("PR: https://example/pr/1"));
+}
 
-    let e = repo("deploy-fail");
-    fake_host(&e, 1);
-    let o = e.run(&["a", "--deploy", "--branch", "--push"], "");
+#[test]
+fn failed_pr_keeps_the_pushed_branch_and_says_how_to_continue() {
+    let e = repo("pr-fail");
+    fake(&e, "gh", "echo boom >&2; exit 1");
+    let o = e.run(&["a", "--pr"], "");
     assert_eq!(o.status.code(), Some(1));
-    assert!(!git(&e, &["ls-remote", "--heads", "origin"]).contains("strig/update-a-"), "failed deploy must not be pushed");
-    assert!(!git(&e, &["branch", "--list", "strig/update-a-*"]).is_empty(), "commit stays local");
-    assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+    assert!(err(&o).contains("gh pr create --base main"), "{}", err(&o));
+    assert!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]).starts_with("strig/update-a-"));
 }
 
 #[test]
@@ -298,7 +309,7 @@ fn branch_flags_need_default_branch_not_behind_origin() {
     let e = repo("preflight");
     git(&e, &["switch", "-qc", "other"]);
     let o = e.run(&["a", "--branch"], "");
-    assert!(err(&o).contains("default branch `main`"), "{}", err(&o));
+    assert!(err(&o).contains("from `main`") && err(&o).contains("`other` is checked out"), "{}", err(&o));
     git(&e, &["switch", "-q", "main"]);
     fs::write(e.root.join("new.txt"), "x").unwrap();
     git(&e, &["add", "new.txt"]); git(&e, &["commit", "-qm", "ahead"]); git(&e, &["push", "-q"]);
@@ -309,13 +320,20 @@ fn branch_flags_need_default_branch_not_behind_origin() {
 }
 
 #[test]
-fn single_branch_with_failed_stack_is_not_pushed() {
-    let e = repo("single-fail");
-    fake_host(&e, 1);
-    let o = e.run(&["--all", "--deploy", "--single-branch", "--push"], "");
-    assert_eq!(o.status.code(), Some(1));
-    assert!(!git(&e, &["ls-remote", "--heads", "origin"]).contains("strig/update-"), "not pushed");
-    assert_eq!(git(&e, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+fn skipped_stack_does_not_stop_the_others_and_is_listed_in_the_pr() {
+    let e = repo("skip");
+    fs::create_dir_all(e.root.join("stacks/b")).unwrap();
+    fs::write(e.root.join("stacks/b/compose.yml"), "services:\n  z:\n    image: o/z:1.0.0\n").unwrap();
+    fs::write(e.root.join("host_vars/pi/stacks.yml"), "stacks:\n  - a\n  - b\n").unwrap();
+    git(&e, &["add", "."]); git(&e, &["commit", "-qm", "b"]); git(&e, &["push", "-q"]);
+    // b has an uncommitted change in its target file
+    fs::write(e.root.join("stacks/b/compose.yml"), "services:\n  z:\n    image: o/z:1.0.0\n# dirty\n").unwrap();
+    fake(&e, "gh", "echo \"$@\" > \"$(dirname \"$0\")/gh.args\"; echo https://example/pr/1");
+    let o = e.run(&["--all", "--pr"], "");
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(git(&e, &["ls-remote", "--heads", "origin"]).contains("strig/update-"), "pushed");
+    let a = fs::read_to_string(e.root.join("bin/gh.args")).unwrap();
+    assert!(a.contains("Skipped:") && a.contains("- b: "), "{a}");
 }
 
 #[test]
@@ -336,4 +354,15 @@ fn outdated_json_is_an_array_and_keeps_exit_3() {
     assert_eq!(o.status.code(), Some(3), "{}", err(&o));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v.as_array().unwrap().iter().any(|r| r["service"] == "x" && r["kind"] == "update" && r["stack"] == "a"), "{v}");
+}
+
+#[test]
+fn deploy_wait_checks_health_after_ansible() {
+    let e = Env::new("wait");
+    fake_host(&e, 0);
+    let run = |a: &[&str]| Command::new(env!("CARGO_BIN_EXE_strig")).args(a).env("STRIG_HOME", &e.root).env("STRIG_WAIT_SECS", "0,2,1").env("PATH", format!("{}:{}", e.root.join("bin").display(), std::env::var("PATH").unwrap())).output().unwrap();
+    assert_eq!(run(&["deploy", "a", "--wait"]).status.code(), Some(0));
+    assert_eq!(run(&["deploy", "--host", "pi", "--wait"]).status.code(), Some(1), "--wait needs a stack");
+    fake(&e, "docker", "case \"$1\" in ps) echo c1;; inspect) echo '/c exited 1 0 -';; esac");
+    assert_eq!(run(&["deploy", "a", "--wait"]).status.code(), Some(1));
 }

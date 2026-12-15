@@ -15,7 +15,7 @@ HOMELAB (Git repo + Ansible; run in the repo or set STRIG_HOME):
     ls          List stacks: host, state, service, image, tag, domains, auth (--show for columns)
     drift       Compare Git with the hosts (missing, extra, differs)
     outdated    List newer image tags (read-only, exit 3 if any)
-    update      Bump image tags of a stack (pull, deploy, health check)
+    update      Bump image tags of a stack (files and git; deploy with `strig deploy`)
     pin         Pin `latest`/untagged images to a digest
     new         Create a stack (compose.yml, meta.yml, vault .env, host_vars)
     add         Add a service to a stack
@@ -158,40 +158,33 @@ Compares Git with what runs on each host; prints one line per finding, or `no dr
 
 --json prints an array of {host, stack, kind} (kind: missing|differs|extra; `[]` = no drift).
 Exit 1 on findings. Hosts that are not reachable over SSH are skipped with a warning.",
-        "update" => "strig update [select] [git] [--deploy] [-i] [--major] <stack> | --all      (exactly one stack or --all)
+        "update" => "strig update [select] [git] [-i] [--major] <stack> | --all      (exactly one stack or --all)
 
 Bumps fixed tags in compose.yml to the newest one (same format: prefix, suffix, number of parts).
     -i, --interactive  Per image `Y` apply, `n` keep, a tag to use that version instead (checked in the registry),
                        `q` abort (nothing written). Images without a newer tag can be changed by typing a tag, too.
-                       Afterwards asks before deploying. Prompts go to stderr.
+                       Prompts go to stderr.
     --major            Also take major jumps. Default: stay in the same major (for 0.x the first non-zero part counts: 0.21.x stays 0.21.x);
                        a higher one is only shown as `(major available: ...)`.
 
 SELECT
     --include <pattern>  Only matching services (repeatable; `--include=<pattern>` works too). <pattern> is `service` or `stack/service`;
                        `*` matches any text, quote it (`'db*'`). A pattern without `*` that matches nothing is an error. Works with --all.
-    --exclude <pattern>  Skip matching services (repeatable, wins over --include). Only matching images are edited, pulled and
-                       checked; the deploy and the health check still cover the whole stack (compose restarts only what changed).
-
-DEPLOY
-    --deploy           Also deploy after writing the files (pull, Ansible, health check). Without it (and without -i) only the files
-                       change and the output says `NOT deployed; run: strig deploy <stack>`. With -i the deploy is asked instead.
-    -y, --yes          With --deploy on a terminal: do not ask before deploying (without a terminal it never asks).
+    --exclude <pattern>  Skip matching services (repeatable, wins over --include). Only matching images are edited and checked.
 
 GIT
-    --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`)
-                       on the current branch. Aborts a stack whose compose/.env files have uncommitted changes (exit 1).
-    --branch           Commit each stack on its own branch `strig/update-<stack>-<YYYYMMDD>`, started from the repo's default branch (must be
-                       checked out and not behind origin; existing branches abort). Switches back to it after each stack. Implies --commit.
-    --single-branch[=<name>]  With --all: one shared branch (`strig/update-<YYYYMMDD>`), one commit per stack. Implies --commit.
-    --push             Push the branch (needs --branch/--single-branch). With --deploy only after a healthy deploy; failed stacks stay local.
-    --pr               Open a PR against the default branch via `gh pr create` (implies --push).
+    --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`) on the current branch. No branch
+                       check (use a pre-commit hook for that); a failing commit stops the run, the files stay written.
+                       Aborts a stack whose compose/.env files have uncommitted changes (exit 1).
+    --branch[=<name>]  Commit on a new branch, started from the repo's default branch (must be checked out and not behind origin;
+                       an existing branch aborts). One branch per run: `strig/update-<stack>-<YYYYMMDD>`, with --all
+                       `strig/update-<YYYYMMDD>` (one commit per stack). Stays on it afterwards. Implies --commit.
+    --push             Push the current branch. Implies --commit. Skipped stacks do not stop the others.
+    --pr               Open a PR against the default branch via `gh pr create`. Implies --branch and --push. Skipped stacks are listed in the PR.
 
 DETAILS
-    With --deploy also `docker pull` all images on the host, `strig deploy` (Ansible), then wait up to 120 s for health: Docker healthcheck,
-    else running without restarts. Exit 1 on failure; usage errors exit 2.
-    No automatic rollback (git revert + `strig deploy`). No backup yet.
-    Images with `${VAR}` are listed as `skipped (variable)` and never changed or pulled; a downgrade (typed tag older than current) is not reported.
+    Never deploys: run `strig deploy <stack> --wait` afterwards (on the merged state). Exit 1 on errors; usage errors exit 2.
+    Images with `${VAR}` are listed as `skipped (variable)` and never changed; a downgrade (typed tag older than current) is not reported.
     To only look: `strig outdated`. To pin digests: `strig pin`.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",
@@ -207,7 +200,7 @@ By default only services with an update are listed; `latest` and major-only serv
     --include/--exclude  Select services, as for `strig update`.
 
 Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` for digests). Run in the homelab repo or set STRIG_HOME.",
-        "pin" => "strig pin [--include <p>] [--exclude <p>] [--commit|--branch|--single-branch[=<name>]] [--push] [--pr] <stack> | --all
+        "pin" => "strig pin [--include <p>] [--exclude <p>] [--commit|--branch[=<name>]] [--push] [--pr] <stack> | --all
 
 Rewrites `latest`/untagged images to repo:<tag>@sha256:<digest> (tag found by digest among the 20 newest plain version tags;
 else repo:latest@sha256:...). Edits compose.yml only (and commits with `chore(<stack>): pin image digests` if asked); never deploys.
@@ -240,12 +233,14 @@ Asks before `strig deploy <stack>` (--yes: deploy without asking).",
         "completions" => "strig completions <bash|zsh|fish|elvish|powershell>
 
 Prints the completion script to stdout. E.g. `strig completions zsh > ~/.zfunc/_strig`, or `source <(strig completions bash)`.",
-        "deploy" => "strig deploy <stack> | --host <host> [--pull] [--remove-orphans] [ansible-playbook flags]
+        "deploy" => "strig deploy <stack> | --host <host> [--pull] [--remove-orphans] [--wait] [ansible-playbook flags]
 
 Runs `ansible-playbook site.yml --limit <host> [-e only=<stack>]` in the homelab repo (or STRIG_HOME).
 The host comes from host_vars. Extra flags go to Ansible, e.g. `strig deploy beszel --check --diff`.
 --pull    Always pull images (`-e pull_always=true`), so a newer `latest` is fetched. Pinned digests stay: use `strig update`.
---remove-orphans  Remove containers no longer in the compose file (`-e remove_orphans=true`); the playbook must honor it.",
+--remove-orphans  Remove containers no longer in the compose file (`-e remove_orphans=true`); the playbook must honor it.
+--wait    After Ansible succeeds, wait up to 120 s until all containers of the stack are healthy (Docker healthcheck, else running without
+         restarts; one-shot containers that exited 0 are fine). Exit 1 if not. Needs a stack, not --host.",
         _ => return None,
     })
 }
