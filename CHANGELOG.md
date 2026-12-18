@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.0](https://github.com/tschuba/stackrig/compare/v2.1.0...v2.2.0) (2026-12-18)
+
+
+### Features
+
+* **tui:** update wizard for the Outdated tab ([#18](https://github.com/tschuba/stackrig/issues/18)) ([adb5fce](https://github.com/tschuba/stackrig/commit/adb5fce687c9056bedd738e6696f39664868050e))
+* **update:** one branch per run, no deploy; add deploy --wait ([177f142](https://github.com/tschuba/stackrig/commit/177f1423ffd7962805da4ecd5012b0f616519904))
+
 ## [2.1.0](https://github.com/tschuba/stackrig/compare/v2.0.0...v2.1.0) (2026-12-07)
 
 
