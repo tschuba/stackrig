@@ -4,13 +4,14 @@ use ratatui::{crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, 
 use std::{collections::BTreeMap, sync::mpsc, time::Duration};
 
 mod widgets;
+mod wizard;
 use widgets::{accent, severity, table, toggle_light};
 const COLS: [&str; 8] = ["stack", "host", "state", "service", "image", "tag", "domains", "auth"];
 const DCOLS: [&str; 3] = ["host", "stack", "drift"];
 const CCOLS: [&str; 2] = ["level", "check"];
 const OCOLS: [&str; 4] = ["stack", "service", "image", "update"];
 type Cont = Vec<(String, String, String)>;
-enum Msg { Live(String, Result<Cont, String>), Drift(Result<(Vec<ops::Finding>, Vec<(String, String)>), String>), Doctor(Result<Vec<crate::doctor::Line>, String>), Outdated(Result<Vec<Vec<String>>, String>) }
+enum Msg { Live(String, Result<Cont, String>), Drift(Result<(Vec<ops::Finding>, Vec<(String, String)>), String>), Doctor(Result<Vec<crate::doctor::Line>, String>), OutdatedPart(Vec<Vec<String>>), OutdatedDone, Preview(Vec<String>, Result<String, String>), Wizard(Result<String, String>) }
 const HCOLS: [&str; 6] = ["host", "state", "containers", "running", "stacks", "note"];
 const TABS: [(Tab, &str); 5] = [(Tab::Stacks, "Stacks"), (Tab::Drift, "Drift"), (Tab::Doctor, "Doctor"), (Tab::Outdated, "Outdated"), (Tab::Hosts, "Hosts")];
 const GCOLS: [&str; 5] = ["stack", "host", "state", "services", "domains"];
@@ -18,7 +19,7 @@ const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Stacks, Drift, Doctor, Outdated, Hosts }
 
-struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, tab_x: Vec<(u16, u16)>, list: ratatui::layout::Rect, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
+struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, outdated_at: Option<std::time::Instant>, force: bool, major: bool, wiz: Option<wizard::Wizard>, note: Option<&'static str>, tab_x: Vec<(u16, u16)>, list: ratatui::layout::Rect, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
     fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS, Tab::Hosts => &HCOLS } }
@@ -64,8 +65,9 @@ impl App {
         if self.tab == Tab::Outdated {
             if self.outdated_pending { return; }
             self.outdated_pending = true;
-            let tx = self.tx.clone();
-            std::thread::spawn(move || { let _ = tx.send(Msg::Outdated(outdated())); });
+            self.outdated = Some(vec![]); // filled stack by stack
+            let (tx, major, force, names) = (self.tx.clone(), self.major, std::mem::take(&mut self.force), self.stacks.iter().map(|s| s.name.clone()).collect());
+            std::thread::spawn(move || { outdated(names, major, force, &tx); let _ = tx.send(Msg::OutdatedDone); });
             return;
         }
         if self.tab == Tab::Doctor {
@@ -156,14 +158,23 @@ impl App {
         let status = if self.typing { Line::from(vec![Span::styled(" / ", Style::new().fg(Color::Black).bg(accent())), Span::raw(format!(" {}▏ ", self.filter)), Span::styled(format!("{count} matches  Enter apply · Esc clear"), dim)]) }
             else {
                 let mut v = vec![Span::styled(" ? help · / filter · s sort · r refresh · q quit ", dim)];
+                if self.tab == Tab::Outdated && wizard::Wizard::possible(self.outdated.as_deref().unwrap_or_default()) { v.insert(0, Span::styled(" u update row · U all · m major ", Style::new().fg(Color::Black).bg(accent()))); }
+                if let Some(n) = self.note { v.push(Span::styled(format!(" {n} "), Style::new().fg(Color::Black).bg(Color::Yellow))); }
                 if !self.filter.is_empty() { v.push(Span::styled(format!(" filter: {} ", self.filter), Style::new().fg(Color::Black).bg(Color::Yellow))); }
                 if let Some(t) = self.updated { v.push(Span::styled(format!(" updated {}s ago{} ", t.elapsed().as_secs(), if self.auto { " · auto 30s" } else { "" }), dim)); }
+                if let (Tab::Outdated, Some(t), false) = (self.tab, self.outdated_at, self.outdated_pending) { v.push(Span::styled(format!(" registry data {} · R reload without cache ", age(t.elapsed().as_secs())), dim)); }
+                if self.major && self.tab == Tab::Outdated { v.push(Span::styled(" major ", Style::new().fg(Color::Black).bg(Color::Yellow))); }
                 if self.sort > 0 { v.push(Span::styled(format!(" sort: {} ", ["", "problems first", "name"][self.sort as usize]), Style::new().fg(Color::Black).bg(accent()))); }
                 if busy { v.push(Span::styled(format!("  {spin} refreshing{}", if self.querying.is_empty() { String::new() } else { format!(" {}/{} hosts", self.ssh.len() - self.querying.len(), self.ssh.len()) }), Style::new().fg(accent()))); }
                 if !self.errs.is_empty() { v.push(Span::styled(format!("  ✖ unreachable: {}", self.errs.keys().cloned().collect::<Vec<_>>().join(", ")), Style::new().fg(Color::Red))); }
                 Line::from(v)
             };
         f.render_widget(Paragraph::new(status), foot);
+        if let Some(w) = &self.wiz { // dim everything behind the window, then draw it sized to its content
+            let a = f.area();
+            for c in f.buffer_mut().content.iter_mut() { c.modifier |= Modifier::DIM; }
+            w.draw(f, w.area(a), spin);
+        }
         if self.help { self.draw_help(f); }
         if std::env::var_os("NO_COLOR").is_some() { // drop colours, keep symbols; a background (selection, badges) becomes reverse video
             for c in f.buffer_mut().content.iter_mut() { let rev = c.bg != Color::Reset; c.fg = Color::Reset; c.bg = Color::Reset; if rev { c.modifier |= Modifier::REVERSED; } }
@@ -191,7 +202,7 @@ impl App {
         Line::from(v)
     }
     fn draw_help(&self, f: &mut Frame) {
-        let keys = [("Tab / Shift+Tab, 1-5", "switch tab (or click)"), ("j/k, ↑/↓, wheel", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("?", "this help"), ("q / Esc", "quit")];
+        let keys = [("Tab / Shift+Tab, 1-5", "switch tab (or click)"), ("j/k, ↑/↓, wheel", "move"), ("g / G, PgUp / PgDn", "top / bottom / page"), ("/", "filter (Esc clears)"), ("t", "dark / light theme"), ("a", "auto-refresh Stacks every 30s"), ("s", "sort: file / problems first / name"), ("r", "refresh current tab"), ("v", "stacks ⇄ services (Stacks)"), ("d", "toggle details (Stacks)"), ("u / U", "update wizard: this row / all rows (Outdated)"), ("m", "include major updates (Outdated)"), ("R", "reload without registry cache (Outdated)"), ("?", "this help"), ("q / Esc", "quit")];
         let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!(" {k:<22}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)), Span::raw(*d)])).collect();
         let a = f.area();
         let (w, h) = (52.min(a.width), (lines.len() as u16 + 2).min(a.height));
@@ -204,7 +215,7 @@ impl App {
 pub(crate) fn run() -> Result<(), String> {
     let (stacks, ssh) = ops::load(&ops::root())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx };
+    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, outdated_at: None, force: false, major: false, wiz: None, note: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx };
     let mut term = ratatui::init();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     let r = looped(&mut term, &mut app);
@@ -217,10 +228,15 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     loop {
         while let Ok(m) = app.rx.try_recv() { match m {
             Msg::Live(h, r) => { app.querying.remove(&h); if app.querying.is_empty() { app.updated = Some(std::time::Instant::now()); } match r { Ok(c) => { app.live.insert(h.clone(), ops::counts(&c)); app.conts.insert(h, c); } Err(e) => { app.errs.insert(h, e); } } }
-            Msg::Outdated(r) => {
-                app.outdated_pending = false;
-                app.outdated = Some(r.unwrap_or_else(|e| vec![vec![String::new(), String::new(), String::new(), e]]));
+            Msg::OutdatedPart(rows) => {
+                let o = app.outdated.get_or_insert_with(Vec::new);
+                o.extend(rows);
+                let pos = |n: &str| app.stacks.iter().position(|s| s.name == n).unwrap_or(usize::MAX);
+                o.sort_by_key(|r| pos(&r[0])); // stable: stack order, then service order
             }
+            Msg::OutdatedDone => { app.outdated_pending = false; app.outdated_at = Some(std::time::Instant::now()); }
+            Msg::Preview(a, r) => { if let Some(w) = &mut app.wiz { if w.step == wizard::Step::Confirm && w.dry_args() == a { w.preview = Some((a, r)); } } }
+            Msg::Wizard(r) => { if let Some(w) = &mut app.wiz { w.step = wizard::Step::Done(r); } app.outdated = None; app.refresh_if_empty(); }
             Msg::Doctor(r) => {
                 app.doctor_pending = false;
                 app.doctor = Some(match r {
@@ -241,7 +257,7 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
         if !event::poll(Duration::from_millis(100))? { continue; }
         let k = match event::read()? {
             Event::Key(k) => k,
-            Event::Mouse(m) if !app.help && !app.typing => {
+            Event::Mouse(m) if !app.help && !app.typing && app.wiz.is_none() => {
                 let n = app.rows().len();
                 match m.kind {
                     MouseEventKind::ScrollDown => app.table.select(Some(app.table.selected().map_or(0, |i| (i + 1).min(n.saturating_sub(1))))),
@@ -259,7 +275,17 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
             _ => continue,
         };
         if k.kind != KeyEventKind::Press { continue; }
+        app.note = None;
         let n = app.rows().len();
+        if let Some(w) = &mut app.wiz {
+            match w.key(k.code) {
+                wizard::Action::Close => app.wiz = None,
+                wizard::Action::Run => { let (tx, a) = (app.tx.clone(), w.args()); std::thread::spawn(move || { let _ = tx.send(Msg::Wizard(run_update(&a, false))); }); }
+                wizard::Action::Preview => { let (tx, a) = (app.tx.clone(), w.dry_args()); std::thread::spawn(move || { let r = run_update(&a, true); let _ = tx.send(Msg::Preview(a, r)); }); }
+                wizard::Action::None => {}
+            }
+            continue;
+        }
         if app.help { app.help = false; continue; }
         if app.typing {
             match k.code { KeyCode::Enter => app.typing = false, KeyCode::Esc => { app.typing = false; app.filter.clear() } KeyCode::Backspace => { app.filter.pop(); } KeyCode::Char(c) => app.filter.push(c), _ => {} }
@@ -287,6 +313,18 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
                 app.table.select(None);
                 app.refresh_if_empty();
             }
+            // `R`: reload ignoring the registry cache
+            KeyCode::Char('R') if app.tab == Tab::Outdated => { if app.outdated_pending { app.note = Some("still loading"); } else { app.force = true; app.outdated = None; app.table.select(None); app.refresh(); } }
+            // `m`: include major jumps (also in the wizard); reloads the tab
+            KeyCode::Char('m') if app.tab == Tab::Outdated && app.outdated_pending => app.note = Some("still loading – try again when done"),
+            KeyCode::Char('m') if app.tab == Tab::Outdated => { app.major = !app.major; app.outdated = None; app.table.select(None); app.refresh(); }
+            // `u`: the selected row, `U`: all rows shown (filter applies)
+            KeyCode::Char(c @ ('u' | 'U')) if app.tab == Tab::Outdated => {
+                let all = app.rows();
+                let rows = if c == 'U' { all } else { app.table.selected().and_then(|i| all.get(i).cloned()).into_iter().collect() };
+                app.wiz = wizard::Wizard::new(&rows).map(|w| wizard::Wizard { major: app.major, ..w });
+                if app.wiz.is_none() { app.note = Some(if app.outdated_pending && rows.is_empty() { "still loading" } else if c == 'u' && rows.is_empty() { "select a row first (u = this row, U = all)" } else if app.outdated.is_none() { "nothing loaded yet – press r" } else { "nothing to update (latest/major are not offered)" }); }
+            }
             KeyCode::Char('/') => app.typing = true,
             KeyCode::Char('r') => app.refresh(),
             KeyCode::Down | KeyCode::Char('j') => app.table.select(Some(if app.table.selected().is_none() { 0 } else { (sel + 1).min(n.saturating_sub(1)) })),
@@ -296,13 +334,45 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     }
 }
 
-/// `strig outdated --json` as a subprocess (the update logic prints as it goes; exit 3 = updates found). Queries registries, so it can take a while.
-fn outdated() -> Result<Vec<Vec<String>>, String> {
-    let o = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?).args(["outdated", "--all", "--json"]).output().map_err(|e| e.to_string())?;
-    if !matches!(o.status.code(), Some(0 | 3)) { return Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("outdated failed").to_string()); }
+/// `42s`, `3 min`, `2 h`
+fn age(s: u64) -> String { if s < 90 { format!("{s}s old") } else if s < 5400 { format!("{} min old", s / 60) } else { format!("{} h old", s / 3600) } }
+
+/// `strig update ...` as a subprocess (no stdin, so it never prompts); Ok = its output.
+fn run_update(args: &[String], fresh: bool) -> Result<String, String> {
+    let o = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?).args(args).stdin(std::process::Stdio::null()).envs(fresh.then_some(("STRIG_CACHE_REFRESH", "1"))).output().map_err(|e| e.to_string())?;
+    let t = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    if o.status.success() { Ok(t.trim().to_string()) } else { Err(t.trim().to_string()) }
+}
+
+/// `strig outdated <stack> --json` as one subprocess per stack, 2 at a time; every finished stack is sent right away as `OutdatedPart`
+/// (the update logic prints as it goes; exit 3 = updates found). Queries registries, so it can take a while.
+fn outdated(names: Vec<String>, major: bool, force: bool, tx: &mpsc::Sender<Msg>) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let q = std::sync::Mutex::new(names.into_iter().rev().collect::<Vec<_>>());
+    std::thread::scope(|sc| for _ in 0..2 { sc.spawn(|| while let Some(n) = q.lock().unwrap().pop() {
+        let _ = tx.send(Msg::OutdatedPart(outdated_one(&exe, &n, major, force).unwrap_or_else(|e| vec![vec![n, String::new(), String::new(), e]])));
+    }); });
+}
+
+fn outdated_one(exe: &std::path::Path, stack: &str, major: bool, force: bool) -> Result<Vec<Vec<String>>, String> {
+    let o = std::process::Command::new(exe).args(["outdated", "--json"]).args(major.then_some("--major")).arg(stack).envs(force.then_some(("STRIG_CACHE_REFRESH", "1"))).output().map_err(|e| e.to_string())?;
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    // exit 1 = some images failed, but the JSON still has all the others: keep both
+    if !matches!(o.status.code(), Some(0 | 1 | 3)) || (o.status.code() == Some(1) && o.stdout.is_empty()) { return Err(err.lines().last().unwrap_or("outdated failed").to_string()); }
     let v: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).map_err(|e| e.to_string())?;
     let g = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
-    Ok(v.iter().map(|r| vec![g(r, "stack"), g(r, "service"), g(r, "image"), g(r, "note")]).collect())
+    let mut rows: Vec<Vec<String>> = v.iter().map(|r| vec![g(r, "stack"), g(r, "service"), g(r, "image"), g(r, "note")]).collect();
+    rows.extend(err.lines().filter_map(error_row));
+    Ok(rows)
+}
+
+/// `<stack> <service> <image>  error: <msg>` (stderr of `strig outdated`) -> table row; a 429 gets a short text.
+fn error_row(l: &str) -> Option<Vec<String>> {
+    let (head, msg) = l.split_once("  error: ")?;
+    let mut t = head.split_whitespace();
+    let (st, sv, img) = (t.next()?, t.next()?, t.next()?);
+    let msg = if msg.contains("HTTP 429") { "error: rate limited by the registry (HTTP 429) – retry later".to_string() } else { format!("error: {}", msg.rsplit(": ").next().unwrap_or(msg)) };
+    Some(vec![st.into(), sv.into(), img.into(), msg])
 }
 
 #[cfg(test)]
@@ -313,9 +383,17 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut live = Live::new();
         live.insert("h".into(), BTreeMap::from([("zeta".into(), (1, 1)), ("alpha".into(), (1, 2))]));
-        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx }
+        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, outdated_at: None, force: false, major: false, wiz: None, note: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx }
     }
     fn names(a: &App) -> Vec<String> { a.rows().into_iter().map(|r| r[0].clone()).collect() }
+    #[test]
+    fn ages() { assert_eq!((age(5), age(180), age(7300)), ("5s old".to_string(), "3 min old".into(), "2 h old".into())); }
+    #[test]
+    fn error_rows() {
+        let r = error_row("heyform        keydb  eqalpha/keydb:latest  error: https://r/v2/x/manifests/latest: rate limited (HTTP 429), try again later").unwrap();
+        assert_eq!(r, ["heyform", "keydb", "eqalpha/keydb:latest", "error: rate limited by the registry (HTTP 429) – retry later"]);
+        assert!(error_row("a: skipped").is_none());
+    }
     #[test]
     fn filter_and_sort() {
         let mut a = app();
