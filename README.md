@@ -13,7 +13,7 @@ brew upgrade stackrig   # update
 ## Terminal UI
 
 Run `strig` without arguments in a terminal (in the homelab repo or with `STRIG_HOME`) for a read-only dashboard:
-tabs Stacks, Drift, Doctor, Outdated, Hosts. `Tab`/`1`–`5` switch, `/` filters, `s` sorts (problems first / name), `r` refreshes from the hosts, `a` auto-refreshes (30 s), `t` dark/light theme, `v`/`d` toggle stacks/services and details, `g`/`G`/`PgUp`/`PgDn` navigate, `?` shows all keys, `q` quits. The mouse works too (wheel, click tabs and rows). `NO_COLOR` turns colours off.
+tabs Stacks, Drift, Doctor, Outdated, Hosts. `Tab`/`1`–`5` switch, `/` filters, `s` sorts (problems first / name), `r` refreshes from the hosts, `a` auto-refreshes (30 s), `t` dark/light theme, `v`/`d` toggle stacks/services and details, `g`/`G`/`PgUp`/`PgDn` navigate, `u` / `U` (Outdated tab) open the update wizard (`m` includes major updates; `s` toggles a whole stack; `R` reloads without the 10-minute registry cache) for the selected row / all rows shown (select images, choose files/commit/branch, confirm; runs `strig update`, never deploys), `?` shows all keys, `q` quits. The mouse works too (wheel, click tabs and rows). `NO_COLOR` turns colours off.
 Without a terminal, `strig` prints help. Build without it: `cargo build --no-default-features`.
 
 ## Stacks behind Coolify's Traefik (inner Traefik)

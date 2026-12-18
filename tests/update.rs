@@ -19,7 +19,7 @@ impl Env {
     fn compose(&self) -> String { fs::read_to_string(self.root.join("stacks/a/compose.yml")).unwrap() }
     fn run(&self, args: &[&str], input: &str) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_strig")).args(if matches!(args.first(), Some(&("outdated" | "pin"))) { &[][..] } else { &["update"][..] }).args(args)
-            .env("STRIG_HOME", &self.root).env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("STRIG_HOME", &self.root).env("XDG_CACHE_HOME", self.root.join("cache")).env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap()))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         c.wait_with_output().unwrap()
@@ -354,6 +354,17 @@ fn outdated_json_is_an_array_and_keeps_exit_3() {
     assert_eq!(o.status.code(), Some(3), "{}", err(&o));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v.as_array().unwrap().iter().any(|r| r["service"] == "x" && r["kind"] == "update" && r["stack"] == "a"), "{v}");
+}
+
+#[test]
+fn dry_run_shows_the_change_and_writes_nothing() {
+    let e = Env::new("dry");
+    let before = e.compose();
+    let o = e.run(&["--all", "--dry-run"], "");
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out.contains("would change stacks/a/compose.yml") && out.contains("- image: o/x:1.0.0") && out.contains("+ image: o/x:1.1.0"), "{out}");
+    assert_eq!(e.compose(), before);
 }
 
 #[test]

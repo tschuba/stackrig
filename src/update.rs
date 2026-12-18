@@ -43,7 +43,55 @@ fn recent(tags: &[String], n: usize) -> Vec<String> {
 
 // ---- registry access: crane > curl + docker > curl ----
 
-fn have(c: &str) -> bool { Command::new("sh").args(["-c", &format!("command -v {c}")]).output().is_ok_and(|o| o.status.success()) }
+fn have(c: &str) -> bool {
+    static C: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, b)) = C.lock().unwrap().iter().find(|(k, _)| k == c) { return *b; }
+    let b = Command::new("sh").args(["-c", &format!("command -v {c}")]).output().is_ok_and(|o| o.status.success());
+    C.lock().unwrap().push((c.to_string(), b));
+    b
+}
+
+/// Memoises a registry lookup per key (also errors) for this run, and successful ones on disk for a while (see `disk_*`).
+type Cache = std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Result<Vec<String>, String>>>>;
+fn cached(c: &'static Cache, key: String, f: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+    if let Some(r) = c.lock().unwrap().get(&key) { return r.clone(); }
+    let fresh = std::env::var_os("STRIG_CACHE_REFRESH").is_some(); // skip reading the disk cache, still write it
+    let r = (if fresh { None } else { disk_get(&key) }).map(Ok).unwrap_or_else(|| { let r = f(); if let Ok(v) = &r { disk_put(&key, v); } r });
+    c.lock().unwrap().insert(key, r.clone());
+    r
+}
+
+/// `$XDG_CACHE_HOME/strig/registry.json` or `~/.cache/strig/registry.json`; `STRIG_CACHE_TTL` seconds (default 600, 0 = off); `STRIG_CACHE_REFRESH=1` ignores what is stored but writes the new answers.
+fn cache_file() -> Option<(std::path::PathBuf, u64)> {
+    let ttl = std::env::var("STRIG_CACHE_TTL").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    if ttl == 0 { return None; }
+    let dir = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))?;
+    Some((dir.join("strig").join("registry.json"), ttl))
+}
+
+fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+fn disk_load(path: &std::path::Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn disk_get(key: &str) -> Option<Vec<String>> {
+    let (path, ttl) = cache_file()?;
+    let e = disk_load(&path).remove(key)?;
+    (now().saturating_sub(e["t"].as_u64()?) < ttl).then_some(())?;
+    e["v"].as_array()?.iter().map(|x| x.as_str().map(String::from)).collect()
+}
+
+/// Adds one entry (and drops expired ones); the file is replaced atomically, concurrent writers may lose an entry but never corrupt it.
+fn disk_put(key: &str, v: &[String]) {
+    let Some((path, ttl)) = cache_file() else { return };
+    let mut m = disk_load(&path);
+    m.retain(|_, e| e["t"].as_u64().is_some_and(|t| now().saturating_sub(t) < ttl));
+    m.insert(key.to_string(), serde_json::json!({"t": now(), "v": v}));
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, Value::Object(m).to_string()).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+}
 
 fn registry(repo: &str) -> (String, String) {
     match repo.split_once('/') {
@@ -54,24 +102,74 @@ fn registry(repo: &str) -> (String, String) {
     }
 }
 
-fn http(url: &str, accept: &str, head: bool, tok: Option<&str>) -> Result<(u16, String, String), String> {
+fn http(url: &str, accept: &str, head: bool, tok: Option<&str>, basic: Option<&(String, String)>) -> Result<(u16, String, String), String> {
+    use std::io::Write;
     let mut c = Command::new("curl");
     c.args(["-s", "-i", "--max-time", "30", "-H", &format!("Accept: {accept}")]);
     if head { c.arg("-I"); }
     if let Some(t) = tok { c.args(["-H", &format!("Authorization: Bearer {t}")]); }
-    let o = c.arg(url).output().map_err(|e| format!("curl: {e}"))?;
+    // credentials go through a curl config on stdin, not the command line
+    if basic.is_some() { c.args(["-K", "-"]).stdin(std::process::Stdio::piped()); }
+    let mut ch = c.arg(url).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("curl: {e}"))?;
+    if let (Some((u, p)), Some(mut i)) = (basic, ch.stdin.take()) { let _ = writeln!(i, "user = \"{}\"", format!("{u}:{p}").replace('\\', "\\\\").replace('"', "\\\"")); }
+    let o = ch.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     let s = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
     let (h, b) = s.split_once("\n\n").unwrap_or((&s, ""));
     let st = h.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|x| x.parse().ok()).ok_or(format!("{url}: no HTTP response"))?;
     Ok((st, h.to_string(), b.to_string()))
 }
 
-fn token(h: &str, repo: &str) -> Result<String, String> {
+fn b64(s: &str) -> Option<Vec<u8>> {
+    let (mut out, mut acc, mut n) = (vec![], 0u32, 0);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' | b'-' => 62, b'/' | b'_' => 63, _ => return None };
+        acc = acc << 6 | v as u32;
+        n += 6;
+        if n >= 8 { n -= 8; out.push((acc >> n) as u8); acc &= (1 << n) - 1; }
+    }
+    Some(out)
+}
+
+/// `user:password` for a registry from `~/.docker/config.json` (or `$DOCKER_CONFIG`): `auths`, then `credHelpers`, then `credsStore` (`docker-credential-<name> get`).
+fn creds(host: &str) -> Option<(String, String)> {
+    static C: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Option<(String, String)>>>> = std::sync::LazyLock::new(Default::default);
+    if let Some(r) = C.lock().unwrap().get(host) { return r.clone(); }
+    let dir = std::env::var_os("DOCKER_CONFIG").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".docker")))?;
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).ok()?).ok()?;
+    let r = creds_from(&cfg, host, |h, key| {
+        use std::io::Write;
+        let mut c = Command::new(format!("docker-credential-{h}")).arg("get").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+        writeln!(c.stdin.take()?, "{key}").ok()?;
+        let o = c.wait_with_output().ok()?;
+        o.status.success().then(|| serde_json::from_slice(&o.stdout).ok()).flatten()
+    });
+    C.lock().unwrap().insert(host.to_string(), r.clone());
+    r
+}
+
+/// The lookup of `creds` without file and process access: `helper(name, server)` returns the helper's JSON.
+fn creds_from(cfg: &Value, host: &str, helper: impl Fn(&str, &str) -> Option<Value>) -> Option<(String, String)> {
+    let keys: Vec<String> = if host == "registry-1.docker.io" { ["https://index.docker.io/v1/", "index.docker.io", "docker.io", "registry-1.docker.io"].map(String::from).to_vec() } else { vec![host.to_string(), format!("https://{host}")] };
+    for k in &keys {
+        let Some(a) = cfg["auths"].get(k) else { continue };
+        if let Some(d) = a["auth"].as_str().and_then(b64).and_then(|d| String::from_utf8(d).ok()) { if let Some((u, p)) = d.split_once(':') { return Some((u.into(), p.into())); } }
+        if let (Some(u), Some(p)) = (a["username"].as_str(), a["password"].as_str()) { return Some((u.into(), p.into())); }
+    }
+    // like the docker CLI: configured helper, else the platform default (an empty `auths` entry means "ask the keychain")
+    let configured = keys.iter().find_map(|k| cfg["credHelpers"][k.as_str()].as_str()).or(cfg["credsStore"].as_str());
+    let defaults: &[&str] = if cfg!(target_os = "macos") { &["osxkeychain", "desktop"] } else if cfg!(target_os = "windows") { &["wincred"] } else { &["secretservice", "pass"] };
+    let r = match configured { Some(h) => helper(h, &keys[0]), None => defaults.iter().find_map(|h| helper(h, &keys[0])) }?;
+    // a helper's token entry (`<token>` user) is an identity token, not a password
+    let (u, p) = (r["Username"].as_str()?, r["Secret"].as_str()?);
+    (!u.is_empty() && u != "<token>").then(|| (u.into(), p.into()))
+}
+
+fn token(h: &str, repo: &str, host: &str) -> Result<String, String> {
     let line = h.lines().find(|l| l.to_lowercase().starts_with("www-authenticate:")).ok_or("registry asks for auth without a challenge")?;
     let attr = |k: &str| { let p = format!("{k}=\""); let i = line.find(&p)? + p.len(); Some(line[i..].split('"').next()?.to_string()) };
     let url = format!("{}?service={}&scope={}", attr("realm").ok_or("no realm in auth challenge")?, attr("service").unwrap_or_default(),
         attr("scope").unwrap_or(format!("repository:{repo}:pull")));
-    let (_, _, b) = http(&url, "application/json", false, None)?;
+    let (_, _, b) = http(&url, "application/json", false, None, creds(host).as_ref())?;
     let j: Value = serde_json::from_str(&b).map_err(|e| format!("token: {e}"))?;
     j["token"].as_str().or(j["access_token"].as_str()).map(String::from).ok_or("no token in response".into())
 }
@@ -79,8 +177,17 @@ fn token(h: &str, repo: &str) -> Result<String, String> {
 fn reg_get(repo: &str, suffix: &str, accept: &str, head: bool) -> Result<(String, String), String> {
     let (host, path) = registry(repo);
     let url = format!("https://{host}/v2/{path}/{suffix}");
-    let (mut st, mut h, mut b) = http(&url, accept, head, None)?;
-    if st == 401 { let t = token(&h, &path)?; (st, h, b) = http(&url, accept, head, Some(&t))?; }
+    let (mut st, mut h, mut b) = http(&url, accept, head, None, None)?;
+    let mut tok: Option<String> = None;
+    // 429 (rate limit): wait (Retry-After, else 2/4/8 s) and ask again
+    for wait in [2u64, 4, 8, 0] {
+        if st == 401 && tok.is_none() { tok = Some(token(&h, &path, &host)?); (st, h, b) = http(&url, accept, head, tok.as_deref(), None)?; continue; }
+        if st != 429 || wait == 0 { break; }
+        let ra = h.lines().find_map(|l| l.to_lowercase().strip_prefix("retry-after:").and_then(|v| v.trim().parse::<u64>().ok()));
+        std::thread::sleep(std::time::Duration::from_secs(ra.map_or(wait, |r| r.clamp(1, 15))));
+        (st, h, b) = http(&url, accept, head, tok.as_deref(), None)?;
+    }
+    if st == 429 { return Err(format!("{url}: rate limited (HTTP 429), try again later")); }
     if st != 200 { return Err(format!("{url}: HTTP {st}")); }
     Ok((h, b))
 }
@@ -92,6 +199,11 @@ fn out(c: &mut Command) -> Result<String, String> {
 }
 
 fn list_tags(repo: &str) -> Result<Vec<String>, String> {
+    static C: Cache = std::sync::LazyLock::new(Default::default);
+    cached(&C, format!("tags {repo}"), || list_tags_raw(repo))
+}
+
+fn list_tags_raw(repo: &str) -> Result<Vec<String>, String> {
     if have("crane") { return Ok(out(Command::new("crane").args(["ls", repo]))?.lines().map(String::from).collect()); }
     // shortcut: first page only (n=1000, no Link following); upgrade if a repo has more tags than that
     let (_, b) = reg_get(repo, "tags/list?n=1000", "application/json", false)?;
@@ -101,6 +213,11 @@ fn list_tags(repo: &str) -> Result<Vec<String>, String> {
 
 /// Digest of the index/manifest behind `repo:tag` (the same on every architecture).
 fn digest(repo: &str, tag: &str) -> Result<String, String> {
+    static C: Cache = std::sync::LazyLock::new(Default::default);
+    cached(&C, format!("digest {repo}:{tag}"), || digest_raw(repo, tag).map(|d| vec![d])).map(|v| v[0].clone())
+}
+
+fn digest_raw(repo: &str, tag: &str) -> Result<String, String> {
     let r = format!("{repo}:{tag}");
     if have("crane") { return out(Command::new("crane").args(["digest", &r])); }
     if have("docker") {
@@ -109,6 +226,22 @@ fn digest(repo: &str, tag: &str) -> Result<String, String> {
     let acc = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
     let (h, _) = reg_get(repo, &format!("manifests/{tag}"), acc, true)?;
     h.lines().find_map(|l| l.to_lowercase().strip_prefix("docker-content-digest:").map(|d| d.trim().to_string())).ok_or(format!("{r}: no digest header"))
+}
+
+/// Warms the caches for all images in parallel (4 threads), so the sequential pass below only reads them.
+fn prefetch(imgs: Vec<String>) {
+    let mut jobs: Vec<(String, Option<String>)> = vec![]; // (repo, Some(tag) = digest lookup)
+    for i in imgs {
+        let (repo, tag, dig) = split_ref(&i);
+        match tag.as_deref() {
+            None | Some("latest") => if dig.is_none() { jobs.push((repo, Some("latest".into()))); },
+            Some(_) => jobs.push((repo, None)),
+        }
+    }
+    jobs.sort();
+    jobs.dedup();
+    let q = std::sync::Mutex::new(jobs);
+    std::thread::scope(|sc| for _ in 0..4 { sc.spawn(|| while let Some((r, t)) = q.lock().unwrap().pop() { let _ = match t { Some(t) => digest(&r, &t).map(|_| ()), None => list_tags(&r).map(|_| ()) }; }); });
 }
 
 // ---- per-image logic ----
@@ -277,6 +410,8 @@ pub(crate) struct UpdateArgs {
     #[command(flatten)] git: Git,
     #[arg(short, long)] interactive: bool,
     #[arg(long)] major: bool,
+    /// Show what would change (`would change <file>`, `- old` / `+ new`), write and commit nothing
+    #[arg(long)] dry_run: bool,
 }
 
 /// `strig outdated`: read-only listing of newer tags.
@@ -298,7 +433,7 @@ pub(crate) struct PinArgs {
     #[command(flatten)] git: Git,
 }
 
-struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, outdated: bool, deployed: bool, major: bool, name: Option<String>, branch: bool, bname: Option<String>, pr: bool, push: bool, commit: bool, json: bool }
+struct Opts { inc: Vec<String>, exc: Vec<String>, mode: Mode, inter: bool, outdated: bool, deployed: bool, major: bool, dry: bool, name: Option<String>, branch: bool, bname: Option<String>, pr: bool, push: bool, commit: bool, json: bool }
 
 impl Opts {
     fn new(sel: Sel, git: Git, mode: Mode) -> Result<Opts, i32> {
@@ -313,12 +448,12 @@ impl Opts {
         let push = git.push || pr;
         let commit = git.commit || push || branch;
         let bname = git.branch.filter(|n| !n.is_empty());
-        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, outdated: false, deployed: false, major: false, name, branch, bname, pr, push, commit, json: false })
+        Ok(Opts { inc: pat(sel.include), exc: pat(sel.exclude), mode, inter: false, outdated: false, deployed: false, major: false, dry: false, name, branch, bname, pr, push, commit, json: false })
     }
 }
 
 /// today as YYYYMMDD (UTC), from the epoch day (civil-from-days)
-fn today() -> String {
+pub(crate) fn today() -> String {
     let z = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400) as i64 + 719468;
     let (era, doe) = (z.div_euclid(146097), z.rem_euclid(146097));
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
@@ -329,8 +464,8 @@ fn today() -> String {
 }
 
 pub(crate) fn update(a: UpdateArgs) -> Result<i32, String> {
-    let UpdateArgs { sel, git, interactive, major } = a;
-    match Opts::new(sel, git, Mode::Update) { Ok(o) => run(Opts { inter: interactive, major, ..o }), Err(c) => Ok(c) }
+    let UpdateArgs { sel, git, interactive, major, dry_run } = a;
+    match Opts::new(sel, git, Mode::Update) { Ok(o) => run(Opts { inter: interactive, major, dry: dry_run, ..o }), Err(c) => Ok(c) }
 }
 
 pub(crate) fn outdated(a: OutdatedArgs) -> Result<i32, String> {
@@ -341,7 +476,7 @@ pub(crate) fn outdated(a: OutdatedArgs) -> Result<i32, String> {
 pub(crate) fn pin(a: PinArgs) -> Result<i32, String> { Opts::new(a.sel, a.git, Mode::Pin).map_or_else(Ok, run) }
 
 fn run(o: Opts) -> Result<i32, String> {
-    let Opts { inc, exc, mode, inter, outdated, deployed, major, name, branch, bname, pr, push, commit, json } = o;
+    let Opts { inc, exc, mode, inter, outdated, deployed, major, dry, name, branch, bname, pr, push, commit, json } = o;
     let name = name.as_deref();
     let root = ops::root();
     let (stacks, ssh) = ops::load(&root)?;
@@ -362,6 +497,16 @@ fn run(o: Opts) -> Result<i32, String> {
     let branch_name = branch.then(|| bname.clone().unwrap_or_else(|| match name { Some(n) => format!("strig/update-{n}-{date}"), None => format!("strig/update-{date}") }));
     let def = if branch { Some(crate::gitops::default_branch(&root)?) } else { None };
     if let (Some(d), Some(b)) = (&def, &branch_name) { crate::gitops::preflight(&root, d, b)?; }
+    // look up registries in parallel up front (not for interactive runs, which would wait for it before the first question)
+    if !inter {
+        let mut imgs = vec![];
+        for s in &targets {
+            let Some(f) = ["compose.yml", "compose.yaml", "docker-compose.yml"].iter().map(|f| root.join("stacks").join(&s.name).join(f)).find(|p| p.exists()) else { continue };
+            let Ok(t) = std::fs::read_to_string(&f) else { continue };
+            map_images(&t, |sv, i| { if want0(&s.name, sv) && !i.contains('$') { imgs.push(i.to_string()); } None });
+        }
+        prefetch(imgs);
+    }
     // one header for all stacks, so the columns are sized over every stack first
     let (mut gw, mut gwi, mut ghdr) = (7, 5, false);
     {
@@ -450,6 +595,18 @@ fn run(o: Opts) -> Result<i32, String> {
         }
         let (mut envt, enc) = match env { Some(Ok(x)) => x, _ => (String::new(), false) };
         if mode == Mode::Check { continue; }
+        if dry {
+            let rel = |f: &std::path::Path| f.strip_prefix(&root).unwrap_or(f).to_string_lossy().into_owned();
+            if !set.is_empty() {
+                println!("{:14} would change {}", s.name, rel(&dir.join(".env")));
+                for (n, v) in &set { println!("- {n}={}", env_get(&envt, n).unwrap_or_default()); println!("+ {n}={v}"); }
+            }
+            if new != text {
+                println!("{:14} would change {}", s.name, rel(&file));
+                for (a, b) in text.lines().zip(new.lines()).filter(|(a, b)| a != b) { println!("- {}", a.trim()); println!("+ {}", b.trim()); }
+            }
+            continue;
+        }
         let files = !set.is_empty() || new != text;
         let fl = if files { "files changed" } else { "files unchanged" };
         let rel = |f: &std::path::Path| f.strip_prefix(&root).unwrap_or(f).to_string_lossy().into_owned();
@@ -506,6 +663,34 @@ fn run(o: Opts) -> Result<i32, String> {
 mod tests {
     use super::*;
     fn v(x: &[&str]) -> Vec<String> { x.iter().map(|s| s.to_string()).collect() }
+    #[test]
+    fn docker_credentials() {
+        assert_eq!(b64("dXNlcjpwYXNz").unwrap(), b"user:pass");
+        let cfg: Value = serde_json::from_str(r#"{"auths":{"https://index.docker.io/v1/":{"auth":"dXNlcjpwYXNz"},"ghcr.io":{"username":"g","password":"s"}},"credHelpers":{"my.reg":"pass"},"credsStore":"desktop"}"#).unwrap();
+        let none = |_: &str, _: &str| None;
+        assert_eq!(creds_from(&cfg, "registry-1.docker.io", none), Some(("user".into(), "pass".into())));
+        assert_eq!(creds_from(&cfg, "ghcr.io", none), Some(("g".into(), "s".into())));
+        let h = |n: &str, k: &str| Some(serde_json::json!({"Username": format!("{n}@{k}"), "Secret": "x"}));
+        assert_eq!(creds_from(&cfg, "my.reg", h), Some(("pass@my.reg".into(), "x".into())));
+        assert_eq!(creds_from(&cfg, "other.io", h), Some(("desktop@other.io".into(), "x".into())));
+        assert_eq!(creds_from(&cfg, "other.io", none), None);
+        // no store configured: the platform default helper is asked
+        let bare: Value = serde_json::from_str(r#"{"auths":{"https://index.docker.io/v1/":{}}}"#).unwrap();
+        assert_eq!(creds_from(&bare, "registry-1.docker.io", |_, _| Some(serde_json::json!({"Username": "u", "Secret": "s"}))), Some(("u".into(), "s".into())));
+    }
+    #[test]
+    fn disk_cache_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("strig-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = dir.join("registry.json");
+        assert!(disk_load(&f).is_empty());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = serde_json::Map::new();
+        m.insert("k".into(), serde_json::json!({"t": now(), "v": ["1", "2"]}));
+        std::fs::write(&f, Value::Object(m).to_string()).unwrap();
+        assert_eq!(disk_load(&f)["k"]["v"], serde_json::json!(["1", "2"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn dates() {
         assert_eq!(today().len(), 8);

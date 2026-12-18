@@ -173,6 +173,7 @@ SELECT
     --exclude <pattern>  Skip matching services (repeatable, wins over --include). Only matching images are edited and checked.
 
 GIT
+    --dry-run          Only show what would change (`would change <file>`, `- old` / `+ new`); writes and commits nothing.
     --commit           Commit the written files (one commit per stack, `chore(<stack>): update images`) on the current branch. No branch
                        check (use a pre-commit hook for that); a failing commit stops the run, the files stay written.
                        Aborts a stack whose compose/.env files have uncommitted changes (exit 1).
@@ -191,6 +192,8 @@ Registry access: `crane` if installed, else curl (+ `docker buildx imagetools` f
         "outdated" => "strig outdated [--full] [--deployed] [--json] [--major] [--include <p>] [--exclude <p>] <stack> | --all
 
 Read-only: shows newer tags (and the registry digest of `latest`); writes nothing. Exit 3 if updates are available, 0 if none, 1 on errors.
+Registry answers are cached for 10 minutes in ~/.cache/strig/registry.json (STRIG_CACHE_TTL=<seconds>, 0 turns it off; STRIG_CACHE_REFRESH=1 ignores it once, still writing); errors are never cached.
+For private registries and Docker Hub limits, `docker login` credentials from ~/.docker/config.json are used.
 By default only services with an update are listed; `latest` and major-only services are counted in the summary line.
     --full             List every service.
     --deployed         Compare `latest`/pinned digests with the digest pulled on the host (ssh, docker image inspect);
