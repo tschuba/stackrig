@@ -158,7 +158,10 @@ impl App {
         let status = if self.typing { Line::from(vec![Span::styled(" / ", Style::new().fg(Color::Black).bg(accent())), Span::raw(format!(" {}▏ ", self.filter)), Span::styled(format!("{count} matches  Enter apply · Esc clear"), dim)]) }
             else {
                 let mut v = vec![Span::styled(" ? help · / filter · s sort · r refresh · q quit ", dim)];
-                if self.tab == Tab::Outdated && wizard::Wizard::possible(self.outdated.as_deref().unwrap_or_default()) { v.insert(0, Span::styled(" u update row · U all · m major ", Style::new().fg(Color::Black).bg(accent()))); }
+                if self.tab == Tab::Outdated {
+                    let can = wizard::Wizard::possible(self.outdated.as_deref().unwrap_or_default());
+                    v.insert(0, Span::styled(if can { " u update row · U all · m major " } else { " m major " }, Style::new().fg(Color::Black).bg(accent())));
+                }
                 if let Some(n) = self.note { v.push(Span::styled(format!(" {n} "), Style::new().fg(Color::Black).bg(Color::Yellow))); }
                 if !self.filter.is_empty() { v.push(Span::styled(format!(" filter: {} ", self.filter), Style::new().fg(Color::Black).bg(Color::Yellow))); }
                 if let Some(t) = self.updated { v.push(Span::styled(format!(" updated {}s ago{} ", t.elapsed().as_secs(), if self.auto { " · auto 30s" } else { "" }), dim)); }
@@ -355,7 +358,7 @@ fn outdated(names: Vec<String>, major: bool, force: bool, tx: &mpsc::Sender<Msg>
 }
 
 fn outdated_one(exe: &std::path::Path, stack: &str, major: bool, force: bool) -> Result<Vec<Vec<String>>, String> {
-    let o = std::process::Command::new(exe).args(["outdated", "--json"]).args(major.then_some("--major")).arg(stack).envs(force.then_some(("STRIG_CACHE_REFRESH", "1"))).output().map_err(|e| e.to_string())?;
+    let o = std::process::Command::new(exe).args(["outdated", "--json", "--deployed"]).args(major.then_some("--major")).arg(stack).envs(force.then_some(("STRIG_CACHE_REFRESH", "1"))).output().map_err(|e| e.to_string())?;
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
     // exit 1 = some images failed, but the JSON still has all the others: keep both
     if !matches!(o.status.code(), Some(0 | 1 | 3)) || (o.status.code() == Some(1) && o.stdout.is_empty()) { return Err(err.lines().last().unwrap_or("outdated failed").to_string()); }
