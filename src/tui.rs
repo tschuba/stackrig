@@ -11,7 +11,7 @@ const DCOLS: [&str; 3] = ["host", "stack", "drift"];
 const CCOLS: [&str; 2] = ["level", "check"];
 const OCOLS: [&str; 4] = ["stack", "service", "image", "update"];
 type Cont = Vec<(String, String, String)>;
-enum Msg { Live(String, Result<Cont, String>), Drift(Result<(Vec<ops::Finding>, Vec<(String, String)>), String>), Doctor(Result<Vec<crate::doctor::Line>, String>), OutdatedPart(Vec<Vec<String>>), OutdatedDone, Preview(Vec<String>, Result<String, String>), Wizard(Result<String, String>) }
+enum Msg { Live(String, Result<Cont, String>), Drift(Result<(Vec<ops::Finding>, Vec<(String, String)>), String>), Doctor(Result<Vec<crate::doctor::Line>, String>), OutdatedPart(u64, Vec<Vec<String>>), OutdatedDone(u64), Preview(Vec<String>, Result<String, String>), Wizard(Result<String, String>) }
 const HCOLS: [&str; 6] = ["host", "state", "containers", "running", "stacks", "note"];
 const TABS: [(Tab, &str); 5] = [(Tab::Stacks, "Stacks"), (Tab::Drift, "Drift"), (Tab::Doctor, "Doctor"), (Tab::Outdated, "Outdated"), (Tab::Hosts, "Hosts")];
 const GCOLS: [&str; 5] = ["stack", "host", "state", "services", "domains"];
@@ -19,7 +19,7 @@ const DETAIL: [&str; 6] = ["service", "state", "image", "tag", "domains", "auth"
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Stacks, Drift, Doctor, Outdated, Hosts }
 
-struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, outdated_at: Option<std::time::Instant>, force: bool, major: bool, wiz: Option<wizard::Wizard>, note: Option<&'static str>, tab_x: Vec<(u16, u16)>, list: ratatui::layout::Rect, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
+struct App { stacks: Vec<Stack>, ssh: BTreeMap<String, String>, live: Live, conts: BTreeMap<String, Cont>, grouped: bool, detail: bool, errs: BTreeMap<String, String>, querying: std::collections::BTreeSet<String>, tab: Tab, drift: Option<Vec<Vec<String>>>, drift_pending: bool, doctor: Option<Vec<Vec<String>>>, doctor_pending: bool, outdated: Option<Vec<Vec<String>>>, outdated_pending: bool, filter: String, typing: bool, help: bool, sort: u8, auto: bool, updated: Option<std::time::Instant>, outdated_at: Option<std::time::Instant>, force: bool, major: bool, run_id: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, wiz: Option<wizard::Wizard>, note: Option<&'static str>, tab_x: Vec<(u16, u16)>, list: ratatui::layout::Rect, table: TableState, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg> }
 
 impl App {
     fn cols(&self) -> &'static [&'static str] { match self.tab { Tab::Stacks if self.grouped => &GCOLS, Tab::Stacks => &COLS, Tab::Drift => &DCOLS, Tab::Doctor => &CCOLS, Tab::Outdated => &OCOLS, Tab::Hosts => &HCOLS } }
@@ -66,8 +66,10 @@ impl App {
             if self.outdated_pending { return; }
             self.outdated_pending = true;
             self.outdated = Some(vec![]); // filled stack by stack
-            let (tx, major, force, names) = (self.tx.clone(), self.major, std::mem::take(&mut self.force), self.stacks.iter().map(|s| s.name.clone()).collect());
-            std::thread::spawn(move || { outdated(names, major, force, &tx); let _ = tx.send(Msg::OutdatedDone); });
+            self.run_id += 1;
+            self.cancel = Default::default();
+            let (tx, major, force, names, run_id, cancel) = (self.tx.clone(), self.major, std::mem::take(&mut self.force), self.stacks.iter().map(|s| s.name.clone()).collect(), self.run_id, self.cancel.clone());
+            std::thread::spawn(move || { outdated(names, major, force, run_id, &cancel, &tx); let _ = tx.send(Msg::OutdatedDone(run_id)); });
             return;
         }
         if self.tab == Tab::Doctor {
@@ -218,7 +220,7 @@ impl App {
 pub(crate) fn run() -> Result<(), String> {
     let (stacks, ssh) = ops::load(&ops::root())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, outdated_at: None, force: false, major: false, wiz: None, note: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx };
+    let mut app = App { stacks, ssh, live: Live::new(), conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, outdated_at: None, force: false, major: false, run_id: 0, cancel: Default::default(), wiz: None, note: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx };
     let mut term = ratatui::init();
     let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     let r = looped(&mut term, &mut app);
@@ -231,13 +233,14 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     loop {
         while let Ok(m) = app.rx.try_recv() { match m {
             Msg::Live(h, r) => { app.querying.remove(&h); if app.querying.is_empty() { app.updated = Some(std::time::Instant::now()); } match r { Ok(c) => { app.live.insert(h.clone(), ops::counts(&c)); app.conts.insert(h, c); } Err(e) => { app.errs.insert(h, e); } } }
-            Msg::OutdatedPart(rows) => {
+            Msg::OutdatedPart(g, _) | Msg::OutdatedDone(g) if g != app.run_id => {} // stale run
+            Msg::OutdatedPart(_, rows) => {
                 let o = app.outdated.get_or_insert_with(Vec::new);
                 o.extend(rows);
                 let pos = |n: &str| app.stacks.iter().position(|s| s.name == n).unwrap_or(usize::MAX);
                 o.sort_by_key(|r| pos(&r[0])); // stable: stack order, then service order
             }
-            Msg::OutdatedDone => { app.outdated_pending = false; app.outdated_at = Some(std::time::Instant::now()); }
+            Msg::OutdatedDone(_) => { app.outdated_pending = false; app.outdated_at = Some(std::time::Instant::now()); }
             Msg::Preview(a, r) => { if let Some(w) = &mut app.wiz { if w.step == wizard::Step::Confirm && w.dry_args() == a { w.preview = Some((a, r)); } } }
             Msg::Wizard(r) => { if let Some(w) = &mut app.wiz { w.step = wizard::Step::Done(r); } app.outdated = None; app.refresh_if_empty(); }
             Msg::Doctor(r) => {
@@ -317,10 +320,9 @@ fn looped(term: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
                 app.refresh_if_empty();
             }
             // `R`: reload ignoring the registry cache
-            KeyCode::Char('R') if app.tab == Tab::Outdated => { if app.outdated_pending { app.note = Some("still loading"); } else { app.force = true; app.outdated = None; app.table.select(None); app.refresh(); } }
+            KeyCode::Char('R') if app.tab == Tab::Outdated => { app.cancel.store(true, std::sync::atomic::Ordering::Relaxed); app.outdated_pending = false; app.force = true; app.outdated = None; app.table.select(None); app.refresh(); }
             // `m`: include major jumps (also in the wizard); reloads the tab
-            KeyCode::Char('m') if app.tab == Tab::Outdated && app.outdated_pending => app.note = Some("still loading – try again when done"),
-            KeyCode::Char('m') if app.tab == Tab::Outdated => { app.major = !app.major; app.outdated = None; app.table.select(None); app.refresh(); }
+            KeyCode::Char('m') if app.tab == Tab::Outdated => { app.cancel.store(true, std::sync::atomic::Ordering::Relaxed); app.outdated_pending = false; app.major = !app.major; app.outdated = None; app.table.select(None); app.refresh(); }
             // `u`: the selected row, `U`: all rows shown (filter applies)
             KeyCode::Char(c @ ('u' | 'U')) if app.tab == Tab::Outdated => {
                 let all = app.rows();
@@ -349,16 +351,30 @@ fn run_update(args: &[String], fresh: bool) -> Result<String, String> {
 
 /// `strig outdated <stack> --json` as one subprocess per stack, 2 at a time; every finished stack is sent right away as `OutdatedPart`
 /// (the update logic prints as it goes; exit 3 = updates found). Queries registries, so it can take a while.
-fn outdated(names: Vec<String>, major: bool, force: bool, tx: &mpsc::Sender<Msg>) {
+fn outdated(names: Vec<String>, major: bool, force: bool, run_id: u64, cancel: &std::sync::atomic::AtomicBool, tx: &mpsc::Sender<Msg>) {
     let Ok(exe) = std::env::current_exe() else { return };
     let q = std::sync::Mutex::new(names.into_iter().rev().collect::<Vec<_>>());
-    std::thread::scope(|sc| for _ in 0..2 { sc.spawn(|| while let Some(n) = q.lock().unwrap().pop() {
-        let _ = tx.send(Msg::OutdatedPart(outdated_one(&exe, &n, major, force).unwrap_or_else(|e| vec![vec![n, String::new(), String::new(), e]])));
+    std::thread::scope(|sc| for _ in 0..2 { sc.spawn(|| while !cancel.load(std::sync::atomic::Ordering::Relaxed) { let Some(n) = q.lock().unwrap().pop() else { break };
+        let Some(res) = outdated_one(&exe, &n, major, force, cancel) else { break };
+        let _ = tx.send(Msg::OutdatedPart(run_id, res.unwrap_or_else(|e| vec![vec![n, String::new(), String::new(), e]])));
     }); });
 }
 
-fn outdated_one(exe: &std::path::Path, stack: &str, major: bool, force: bool) -> Result<Vec<Vec<String>>, String> {
-    let o = std::process::Command::new(exe).args(["outdated", "--json", "--deployed"]).args(major.then_some("--major")).arg(stack).envs(force.then_some(("STRIG_CACHE_REFRESH", "1"))).output().map_err(|e| e.to_string())?;
+/// `None` = cancelled (child killed).
+fn outdated_one(exe: &std::path::Path, stack: &str, major: bool, force: bool, cancel: &std::sync::atomic::AtomicBool) -> Option<Result<Vec<Vec<String>>, String>> {
+    use std::io::Read;
+    let mut ch = match std::process::Command::new(exe).args(["outdated", "--json", "--deployed"]).args(major.then_some("--major")).arg(stack).envs(force.then_some(("STRIG_CACHE_REFRESH", "1"))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() { Ok(c) => c, Err(e) => return Some(Err(e.to_string())) };
+    let rd = |mut p: Box<dyn Read + Send>| std::thread::spawn(move || { let mut b = vec![]; let _ = p.read_to_end(&mut b); b });
+    let (ho, he) = (rd(Box::new(ch.stdout.take()?)), rd(Box::new(ch.stderr.take()?)));
+    let status = loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) { let _ = ch.kill(); let _ = ch.wait(); return None; }
+        match ch.try_wait() { Ok(Some(s)) => break s, Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)), Err(e) => return Some(Err(e.to_string())) }
+    };
+    let o = std::process::Output { status, stdout: ho.join().unwrap_or_default(), stderr: he.join().unwrap_or_default() };
+    Some(outdated_parse(&o))
+}
+
+fn outdated_parse(o: &std::process::Output) -> Result<Vec<Vec<String>>, String> {
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
     // exit 1 = some images failed, but the JSON still has all the others: keep both
     if !matches!(o.status.code(), Some(0 | 1 | 3)) || (o.status.code() == Some(1) && o.stdout.is_empty()) { return Err(err.lines().last().unwrap_or("outdated failed").to_string()); }
@@ -386,7 +402,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut live = Live::new();
         live.insert("h".into(), BTreeMap::from([("zeta".into(), (1, 1)), ("alpha".into(), (1, 2))]));
-        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, outdated_at: None, force: false, major: false, wiz: None, note: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx }
+        App { stacks: vec![st("zeta"), st("alpha"), st("mid")], ssh: BTreeMap::new(), live, conts: BTreeMap::new(), grouped: true, detail: true, errs: BTreeMap::new(), querying: Default::default(), tab: Tab::Stacks, drift: None, drift_pending: false, doctor: None, doctor_pending: false, outdated: None, outdated_pending: false, filter: String::new(), typing: false, help: false, sort: 0, auto: false, updated: None, outdated_at: None, force: false, major: false, run_id: 0, cancel: Default::default(), wiz: None, note: None, tab_x: vec![], list: Default::default(), table: TableState::default(), tx, rx }
     }
     fn names(a: &App) -> Vec<String> { a.rows().into_iter().map(|r| r[0].clone()).collect() }
     #[test]
