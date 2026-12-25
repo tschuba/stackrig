@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/tschuba/stackrig/compare/v2.2.1...v2.3.0) (2026-12-25)
+
+
+### Features
+
+* **tui:** m and R cancel a running Outdated load and restart it ([#22](https://github.com/tschuba/stackrig/issues/22)) ([32fa669](https://github.com/tschuba/stackrig/commit/32fa66952b51cd70ac905863da285b17084d759d))
+
 ## [2.2.1](https://github.com/tschuba/stackrig/compare/v2.2.0...v2.2.1) (2026-12-21)
 
 
