@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1](https://github.com/tschuba/stackrig/compare/v2.2.0...v2.2.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **tui:** outdated tab checks deployed images; keep major hint when update unavailable ([#19](https://github.com/tschuba/stackrig/issues/19)) ([ae37ffb](https://github.com/tschuba/stackrig/commit/ae37ffb2432b5910dd4303eb8a3dc797785a446e))
+
 ## [2.2.0](https://github.com/tschuba/stackrig/compare/v2.1.0...v2.2.0) (2026-12-18)
 
 
