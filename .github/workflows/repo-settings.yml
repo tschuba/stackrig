@@ -12,7 +12,7 @@ jobs:
   apply:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: scripts/repo-settings.sh
         env:
           GH_REPO: ${{ github.repository }}
